@@ -1,0 +1,23 @@
+{
+  "name": "whyweave-hook",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Codex and Qoder event collector for WhyWeave",
+  "main": "dist/cli.js",
+  "bin": {
+    "whyweave-hook": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "package": "npm run build && pkg dist/cli.js --output release/whyweave-hook",
+    "start": "node dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@yao-pkg/pkg": "^6.26.3",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "tar": "^8.1.7"
+  }
+}

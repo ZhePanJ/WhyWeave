@@ -114,3 +114,11 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+# Local workspace metadata and platform files
+.codemap/
+.DS_Store
+
+# Electron and Hook build outputs
+dist/
+hook/release/

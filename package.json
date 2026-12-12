@@ -1,0 +1,24 @@
+{
+  "name": "whyweave",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhyWeave code change understanding desktop app",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "hook:build": "npm --prefix hook run build",
+    "hook:package": "npm --prefix hook run package"
+  },
+  "build": {
+    "files": [
+      "main.js",
+      "index.html",
+      "styles.css",
+      "package.json",
+      "!hook/**"
+    ]
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

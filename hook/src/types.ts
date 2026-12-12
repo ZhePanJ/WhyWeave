@@ -1,0 +1,82 @@
+export type Client = 'codex' | 'qoder';
+export type KnownHookEvent = 'SessionStart' | 'UserPromptSubmit' | 'Stop';
+export type CaptureState = 'complete' | 'partial' | 'failed';
+
+export interface NormalizedInput {
+  client: Client;
+  hookEvent: string;
+  sessionId: string | null;
+  turnId: string | null;
+  cwd: string | null;
+  sessionStartReason: string | null;
+  userPrompt: string | null;
+  lastAssistantMessage: string | null;
+  clientVersion: string | null;
+}
+
+export interface WhyWeaveEvent {
+  schema_version: 1;
+  event_id: string;
+  idempotency_key: string;
+  captured_at: string;
+  source: {
+    client: Client;
+    client_version: string | null;
+    adapter_version: 1;
+    hook_event: string;
+  };
+  project_id: null;
+  session: {
+    session_id: string | null;
+    turn_id: string | null;
+  };
+  workspace: {
+    cwd: string | null;
+    repository_root: string | null;
+    repository_id: null;
+    remote_identity: string | null;
+    branch: string | null;
+    head_sha: string | null;
+  };
+  payload: {
+    session_start_reason: string | null;
+    user_prompt: string | null;
+    last_assistant_message: string | null;
+  };
+  snapshot_refs: string[];
+  capture_state: CaptureState;
+  warnings: string[];
+}
+
+export interface SnapshotFileRecord {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface ExcludedFileRecord {
+  path: string;
+  reason: string;
+}
+
+export interface SnapshotManifest {
+  schema_version: 1;
+  snapshot_id: string;
+  event_id: string;
+  captured_at: string;
+  scope: 'worktree_vs_head';
+  capture_point: 'session_start' | 'stop';
+  repository: {
+    root: string | null;
+    repository_id: null;
+    remote_identity: string | null;
+    branch: string | null;
+    head_sha: string | null;
+  };
+  git_status: string[];
+  tracked_patch: SnapshotFileRecord | null;
+  untracked_files: Array<SnapshotFileRecord & { source_path: string }>;
+  excluded_files: ExcludedFileRecord[];
+  capture_state: CaptureState;
+  warnings: string[];
+}
