@@ -52,4 +52,4 @@ Events are independent JSON files written atomically. Retries are deduplicated b
 
 ## Electron packaging boundary
 
-Keep Hook source and build tools under `hook/`. The root Electron Builder `build.files` allowlist includes only the Electron app files and excludes `hook/**`; `hook/release/` is ignored by Git and is distributed separately when needed.
+Keep Hook source and build tools under `hook/`. The root Electron Builder `build.files` allowlist excludes `hook/**` from `app.asar`; `build.extraResources` copies the separately built executable to `resources/whyweave-hook/`. The process remains independent of Electron while the installed package contains both. `npm run package` builds the Hook first, then packages Electron. `hook/release/` is ignored by Git.

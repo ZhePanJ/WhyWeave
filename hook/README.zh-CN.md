@@ -52,4 +52,4 @@ Codex 配置写入 `.codex/hooks.json`；Qoder 默认写入仅供当前用户使
 
 ## 与 Electron 打包的边界
 
-Hook 源码和构建工具保存在 `hook/`。仓库根目录的 Electron Builder `build.files` 白名单只包含 Electron 应用文件，并排除 `hook/**`。`hook/release/` 已加入 Git 忽略规则；需要分发时应单独分发 Hook 可执行文件。
+Hook 源码和构建工具保存在 `hook/`。Electron Builder 的 `build.files` 白名单会将 `hook/**` 排除在 `app.asar` 外；`build.extraResources` 会把单独构建的可执行文件复制到 `resources/whyweave-hook/`。Hook 仍作为独立进程运行，但 Electron 安装包会同时包含它。运行 `npm run package` 会先构建 Hook，再打包 Electron。`hook/release/` 已加入 Git 忽略规则。

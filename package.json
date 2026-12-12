@@ -1,24 +1,44 @@
 {
   "name": "whyweave",
+  "productName": "WhyWeave",
   "version": "1.0.0",
   "private": true,
   "description": "WhyWeave code change understanding desktop app",
   "main": "main.js",
   "scripts": {
+    "prestart": "node scripts/prepare-electron-dev-app.js",
     "start": "electron .",
     "hook:build": "npm --prefix hook run build",
-    "hook:package": "npm --prefix hook run package"
+    "hook:package": "npm --prefix hook run package",
+    "package:dir": "npm install --prefix hook && npm run hook:package && electron-builder --dir",
+    "package": "npm install --prefix hook && npm run hook:package && electron-builder"
   },
   "build": {
+    "appId": "com.whyweave.desktop",
+    "productName": "WhyWeave",
+    "directories": {
+      "output": "dist/electron"
+    },
+    "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
+      "preload.js",
+      "renderer.js",
       "index.html",
       "styles.css",
       "package.json",
       "!hook/**"
+    ],
+    "extraResources": [
+      {
+        "from": "hook/release",
+        "to": "whyweave-hook",
+        "filter": ["whyweave-hook*"]
+      }
     ]
   },
   "devDependencies": {
-    "electron": "^45.7.0"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
   }
 }

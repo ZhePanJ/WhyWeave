@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,13 +7,108 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; style-src 'self'; script-src 'self'"
     />
-    <title>Hello, Electron!</title>
+    <title></title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="renderer.js" defer></script>
   </head>
   <body>
-    <main>
-      <h1>Hello, World!</h1>
-      <p>Your Electron app is running.</p>
-    </main>
+    <div class="app">
+      <section
+        class="new-space-view"
+        id="new-space"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-space-title"
+      >
+        <div class="new-space-page">
+          <header class="new-space-heading">
+            <div class="new-space-kicker">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              新建项目空间
+            </div>
+            <h1 id="new-space-title">给这个项目空间起个名字</h1>
+            <p>选择同一产品关联的代码仓库。仓库仍保存在原位置。</p>
+          </header>
+
+          <section class="space-form-card" aria-label="新建项目空间">
+            <div class="space-name-field">
+              <label for="space-name">项目空间名称</label>
+              <input id="space-name" type="text" maxlength="120" placeholder="例如：商店平台" />
+              <p class="field-hint">之后可以在空间设置中修改名称。</p>
+            </div>
+
+            <section class="repositories" aria-labelledby="repositories-title">
+              <div class="repository-heading">
+                <h2 id="repositories-title">代码仓库</h2>
+                <span id="repository-count">尚未添加仓库</span>
+              </div>
+              <div class="repository-list" id="repository-list">
+                <div class="repository-empty" id="repository-empty">添加至少一个本地代码仓库以继续。</div>
+              </div>
+              <button class="add-repository-button" id="add-repository-button" type="button">
+                <span aria-hidden="true">＋</span>
+                添加本地仓库
+              </button>
+            </section>
+
+            <p class="space-error" id="space-error" role="alert" hidden></p>
+
+            <p class="privacy-note">
+              <span aria-hidden="true">ⓘ</span>
+              WhyWeave 只记录仓库位置和理解资料，不会移动或复制源代码。
+            </p>
+
+            <div class="form-actions">
+              <a class="cancel-button" id="cancel-create-space" href="#">取消</a>
+              <button class="create-button" id="create-space-button" type="button" disabled>创建并打开</button>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <main class="main">
+        <section class="page" aria-labelledby="welcome-title">
+          <header class="welcome-heading">
+            <div class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              欢迎使用 WhyWeave
+            </div>
+            <h1 id="welcome-title">开始理解你的代码</h1>
+            <p>创建一个项目空间，把同一产品的代码仓库放在一起浏览。</p>
+          </header>
+
+          <div class="start-actions" aria-label="开始使用">
+            <a class="start-card primary" href="#new-space">
+              <span class="start-icon" aria-hidden="true">＋</span>
+              <span class="start-copy">
+                <strong>新建项目空间</strong>
+                <span>选择一个或多个本地代码仓库</span>
+              </span>
+              <span class="start-arrow" aria-hidden="true">→</span>
+            </a>
+            <div class="start-card">
+              <span class="start-icon open-icon" aria-hidden="true">↗</span>
+              <span class="start-copy">
+                <strong>打开已有空间…</strong>
+                <span>打开本机已有的项目空间</span>
+              </span>
+              <span class="start-arrow" aria-hidden="true">→</span>
+            </div>
+          </div>
+
+          <section class="recent" aria-labelledby="recent-title">
+            <h2 id="recent-title">最近打开</h2>
+            <div class="recent-empty">
+              <span class="recent-clock" aria-hidden="true">◷</span>
+              <strong>最近打开的空间会显示在这里</strong>
+              <p>创建或打开一个项目空间后，可以从这里继续。</p>
+            </div>
+          </section>
+
+          <p class="local-note">项目空间和代码仓库关联信息保存在本机。</p>
+          <p class="operation-status" id="operation-status" role="status" hidden></p>
+        </section>
+      </main>
+    </div>
   </body>
 </html>

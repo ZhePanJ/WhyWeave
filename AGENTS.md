@@ -2,11 +2,11 @@
 
 ## Project Structure & Module Organization
 
-The Electron main process is in `main.js`; the window UI is in `index.html` and `styles.css`. The standalone TypeScript Hook writer lives in `hook/src/` with its own package manifest. Keep Hook code outside the Electron app entry points; Electron Builder's file allowlist excludes `hook/`.
+The Electron main process is in `main.js`; the window UI is in `index.html` and `styles.css`. The standalone TypeScript Hook writer lives in `hook/src/` with its own package manifest. Electron Builder excludes `hook/` from app files and copies the separately built executable into `resources/whyweave-hook/`.
 
 ## Build, Test, and Development Commands
 
-Run `npm install` then `npm start` to launch Electron. In `hook/`, run `npm install` to install Hook build tools; use `npm run hook:build` from the root to compile the Hook or `npm run hook:package` to produce a standalone host-platform executable in `hook/release/`. There is no automated test suite. Use `git status --short` to review changed files before committing.
+Run `npm install` then `npm start` to launch Electron. `npm run package:dir` builds the Hook sidecar and an unpacked Electron app; `npm run package` builds the distributable for the host platform. Hook build tools are installed separately under `hook/`. There is no automated test suite. Use `git status --short` to review changed files before committing.
 
 ## Coding Style & Naming Conventions
 
