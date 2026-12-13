@@ -122,3 +122,4 @@ dist
 # Electron and Hook build outputs
 dist/
 hook/release/
+qoder.sh
