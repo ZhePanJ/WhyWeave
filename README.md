@@ -27,6 +27,22 @@ To build a packaged Electron app with the Hook sidecar included, run `npm run pa
 
 The platform scripts build a matching Hook sidecar into `dist/hook/<platform>-<arch>/` and invoke `electron-builder` with a generated config that points `extraResources` at that directory, so `hook/release` is left untouched. Artifacts are written to `dist/electron`.
 
+Use the root wrapper scripts, which forward all arguments to `scripts/package-platform.js`:
+
+```sh
+# macOS/Linux
+./package.sh --platform mac --arch arm64
+./package.sh --platform win --arch x64 --dir
+```
+
+```bat
+rem Windows
+package.bat --platform win --arch x64
+package.bat --platform mac --arch arm64
+```
+
+The npm shortcuts remain available:
+
 ```sh
 npm run package:mac          # macOS, current host architecture
 npm run package:mac:arm64

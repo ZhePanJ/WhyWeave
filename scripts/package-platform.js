@@ -26,6 +26,8 @@ function printHelp() {
   --help, -h      显示帮助
 
 示例：
+  ./package.sh --platform mac --arch arm64
+  package.bat --platform win --arch x64
   npm run package:mac:arm64
   npm run package:mac:x64
   npm run package:win
