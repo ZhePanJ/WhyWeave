@@ -61,9 +61,6 @@ const changeDetailAuthorMissing = document.getElementById('change-detail-author-
 const changeDetailAuthorCode = document.getElementById('change-detail-author-code');
 const changeDetailAuthorCodePath = document.getElementById('change-detail-author-code-path');
 const changeDetailAuthorCodeMeta = document.getElementById('change-detail-author-code-meta');
-const changeDetailAuthorCodePanel = document.getElementById('change-detail-author-code-panel');
-const changeDetailAuthorCodeSource = document.getElementById('change-detail-author-code-source');
-const changeDetailAuthorCodeBody = document.getElementById('change-detail-author-code-body');
 const workspaceDetailGrid = document.querySelector('.workspace-detail-grid');
 const changeDetailConnectors = document.getElementById('change-detail-connectors');
 const changeDetailInferenceBadge = document.getElementById('change-detail-inference-badge');
@@ -146,8 +143,10 @@ const llmTemperatureInput = document.getElementById('llm-temperature');
 const llmMaxTokensInput = document.getElementById('llm-max-tokens');
 const llmTimeoutInput = document.getElementById('llm-timeout');
 const llmResponseFormatInput = document.getElementById('llm-response-format');
+const llmDisableThinkingInput = document.getElementById('llm-disable-thinking');
 const llmSettingsStatus = document.getElementById('llm-settings-status');
 const llmSettingsReset = document.getElementById('llm-settings-reset');
+const llmSettingsTest = document.getElementById('llm-settings-test');
 const llmSettingsCancel = document.getElementById('llm-settings-cancel');
 const llmSettingsSave = document.getElementById('llm-settings-save');
 const closeLlmSettingsButton = document.getElementById('close-llm-settings');
@@ -175,6 +174,8 @@ let detectedHookTools = [];
 let llmSettingsConfig = null;
 let llmSettingsDefaults = null;
 let llmSettingsSaving = false;
+let llmSettingsTesting = false;
+let llmSettingsTestToken = 0;
 let selectedHookToolIds = new Set();
 let isInstallingHooks = false;
 let hookInstallMode = 'install';
@@ -195,6 +196,7 @@ let lastChangeCard = null;
 let activeChangeRecord = null;
 let confirmingAuthorNoteId = null;
 let activeDetailFiles = [];
+let baseDetailFiles = [];
 let activeDiffIndex = -1;
 let diffRequestToken = 0;
 let diffTriggerElement = null;
@@ -842,7 +844,7 @@ function getDetailFileItems(record) {
   }));
 }
 
-// 读取并统一文件路径格式，用于作者代码锚点与右侧文件行的连接匹配。
+// 读取并统一文件路径格式，用于代码锚点与右侧文件行的连接匹配。
 function normalizeDetailPath(value) {
   return String(value || '')
     .trim()
@@ -851,14 +853,84 @@ function normalizeDetailPath(value) {
     .replace(/\/+/g, '/');
 }
 
-// 根据完整路径优先、文件名回退的规则，找出作者代码锚点对应的右侧文件行。
+// 判断两个仓库标识是否指向同一仓库，兼容作者说明中的根路径与推断证据中的仓库名。
+function repositoryMatchesDetail(sourceRepository, targetRepository) {
+  const source = normalizeDetailPath(sourceRepository);
+  const target = normalizeDetailPath(targetRepository);
+  if (!source || !target) return false;
+  if (source === target) return true;
+  const sourceBase = source.split('/').at(-1);
+  const targetBase = target.split('/').at(-1);
+  return sourceBase === target || source === targetBase;
+}
+
+// 把推断证据中的仓库名解析为当前记录关联仓库的根路径，未命中时返回 null。
+function resolveRepositoryRootForRef(repositoryName) {
+  const target = normalizeDetailPath(repositoryName);
+  if (!target) return null;
+  const repositories = activeChangeRecord?.repositories || [];
+  const matched = repositories.find((repository) => (
+    repositoryMatchesDetail(target, repository.path)
+    || normalizeDetailPath(repository.name) === target
+  ));
+  return matched?.path || null;
+}
+
+// 在指定文件列表中查找证据引用对应的文件索引；输入路径、仓库标识与可选文件列表，完整路径优先，未命中返回 -1。
+function findDetailFileIndexForRef(filePath, repository, files = activeDetailFiles) {
+  const targetPath = normalizeDetailPath(filePath);
+  if (!targetPath) return -1;
+  const sourceRepo = normalizeDetailPath(repository);
+  const entries = files.map((file, index) => ({ file, index }));
+  const preferRepository = (matches) => {
+    if (!sourceRepo) return matches;
+    const sameRepo = matches.filter(({ file }) => repositoryMatchesDetail(sourceRepo, file.repository));
+    return sameRepo.length > 0 ? sameRepo : matches;
+  };
+  const filePathOf = (file) => normalizeDetailPath(file.requestPath || file.path);
+  const exactMatches = entries.filter(({ file }) => filePathOf(file) === targetPath);
+  if (exactMatches.length > 0) return preferRepository(exactMatches)[0].index;
+  const baseName = targetPath.split('/').at(-1).toLowerCase();
+  const nameMatches = entries.filter(({ file }) => (
+    filePathOf(file).split('/').at(-1).toLowerCase() === baseName
+  ));
+  return nameMatches.length > 0 ? preferRepository(nameMatches)[0].index : -1;
+}
+
+// 根据推断证据构造右侧文件项；输入证据引用，输出与作者代码锚点结构一致的文件项。
+function createDetailFileItemFromRef(ref) {
+  const filePath = normalizeDetailPath(ref.path);
+  const label = ref.repository ? `${ref.repository} / ${filePath}` : filePath;
+  return {
+    name: filePath.split('/').at(-1) || filePath,
+    path: filePath,
+    requestPath: filePath,
+    meta: formatCodeRefRange(ref),
+    title: label,
+    repository: resolveRepositoryRootForRef(ref.repository),
+    lineStart: ref.lineStart,
+    lineEnd: ref.lineEnd,
+  };
+}
+
+// 根据推断证据构造临时文件项，供不在“本次涉及的代码”列表中的引用也能打开快照 diff。
+function createDetailFileFromRef(ref) {
+  const filePath = normalizeDetailPath(ref.path);
+  const label = ref.repository ? `${ref.repository} / ${filePath}` : filePath;
+  return {
+    ...createDetailFileItemFromRef(ref),
+    path: label,
+  };
+}
+
+// 根据完整路径优先、文件名回退的规则，找出代码锚点对应在右侧“本次涉及的代码”中的文件行。
 function getConnectorTargetRows(source, rows) {
   const sourcePath = normalizeDetailPath(source.dataset.codeRefPath);
   if (!sourcePath || rows.length === 0) return [];
   const sourceRepo = normalizeDetailPath(source.dataset.repository);
   const preferRepository = (matches) => {
     if (!sourceRepo) return matches;
-    const sameRepo = matches.filter((row) => normalizeDetailPath(row.dataset.repository) === sourceRepo);
+    const sameRepo = matches.filter((row) => repositoryMatchesDetail(sourceRepo, row.dataset.repository));
     return sameRepo.length > 0 ? sameRepo : matches;
   };
   const exactMatches = rows.filter((row) => normalizeDetailPath(row.dataset.filePath) === sourcePath);
@@ -879,7 +951,7 @@ function createConnectorSvgElement(tagName, attributes) {
   return element;
 }
 
-// 在作者代码变更与本次涉及的文件之间绘制贝塞尔连接线，并按网格坐标重算端点位置。
+// 在作者代码变更、推断证据引用与本次涉及的文件之间绘制贝塞尔连接线，并按网格坐标重算端点位置。
 function drawDetailConnectors() {
   changeDetailConnectors.replaceChildren();
   if (!activeChangeRecord || workspaceChangeDetail.hidden
@@ -892,7 +964,9 @@ function drawDetailConnectors() {
   changeDetailConnectors.setAttribute('height', String(gridRect.height));
   changeDetailConnectors.setAttribute('viewBox', `0 0 ${gridRect.width} ${gridRect.height}`);
   const sources = Array.from(
-    workspaceChangeDetail.querySelectorAll('.workspace-detail-code-link[data-code-ref-path]'),
+    workspaceChangeDetail.querySelectorAll(
+      '.workspace-detail-code-link[data-code-ref-path], .workspace-inference-ref[data-code-ref-path]',
+    ),
   ).filter((source) => !source.hidden);
   const rows = Array.from(changeDetailFiles.querySelectorAll('.workspace-detail-file-row'));
   for (const source of sources) {
@@ -1030,18 +1104,18 @@ function renderChangeDetailAuthor(record) {
   changeDetailAuthorCode.hidden = !ref;
   changeDetailAuthorCodePath.textContent = ref ? ref.path : '';
   changeDetailAuthorCodeMeta.textContent = ref ? formatCodeRefRange(ref) : '';
-  changeDetailAuthorCode.setAttribute('aria-expanded', 'false');
-  changeDetailAuthorCode.setAttribute('aria-label', ref ? `展开变更代码：${ref.path}` : '');
+  changeDetailAuthorCode.setAttribute('aria-label', ref ? `查看变更代码：${ref.path}` : '');
   if (ref) {
     changeDetailAuthorCode.dataset.codeRefPath = ref.path;
     changeDetailAuthorCode.dataset.repository = ref.repository || '';
+    changeDetailAuthorCode.dataset.lineStart = ref.lineStart ? String(ref.lineStart) : '';
+    changeDetailAuthorCode.dataset.lineEnd = ref.lineEnd ? String(ref.lineEnd) : '';
   } else {
     delete changeDetailAuthorCode.dataset.codeRefPath;
     delete changeDetailAuthorCode.dataset.repository;
+    delete changeDetailAuthorCode.dataset.lineStart;
+    delete changeDetailAuthorCode.dataset.lineEnd;
   }
-  changeDetailAuthorCodePanel.hidden = true;
-  changeDetailAuthorCodeSource.textContent = '';
-  changeDetailAuthorCodeBody.replaceChildren();
   scheduleDetailConnectorDraw();
 }
 
@@ -1100,50 +1174,85 @@ function renderChangeDetailRelated(record) {
   changeDetailRelated.replaceChildren(...rows);
 }
 
-// 渲染右侧三组信息：本次涉及的代码、空间中的仓库与理解材料。
-function renderChangeDetailSide(record) {
-  const fileItems = getDetailFileItems(record);
+// 合并基础代码列表与推断证据引用，按路径与仓库去重；输入基础文件项与推断结果，输出去重后的文件项列表。
+function mergeDetailFilesWithInference(baseFiles, result) {
+  const merged = [...baseFiles];
+  const decisions = Array.isArray(result?.decisions) ? result.decisions : [];
+  for (const decision of decisions) {
+    const evidence = Array.isArray(decision?.evidence) ? decision.evidence : [];
+    for (const ref of evidence) {
+      if (!ref || typeof ref.path !== 'string') continue;
+      if (findDetailFileIndexForRef(ref.path, ref.repository, merged) >= 0) continue;
+      const item = createDetailFileItemFromRef(ref);
+      if (item.requestPath) merged.push(item);
+    }
+  }
+  return merged;
+}
+
+// 重建右侧“本次涉及的代码”文件行并绑定 diff 打开行为；输入文件项数组，无返回值。
+function renderDetailFileRows(fileItems) {
   activeDetailFiles = fileItems;
   if (fileItems.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'workspace-detail-empty';
     empty.textContent = '这条记录没有捕获到代码文件。';
     changeDetailFiles.replaceChildren(empty);
-  } else {
-    changeDetailFiles.replaceChildren(...fileItems.map((item, index) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'workspace-detail-file-row';
-      row.title = `查看变更代码：${item.title}`;
-      row.setAttribute('aria-label', `查看变更代码：${item.title}`);
-      row.dataset.filePath = item.requestPath || item.path;
-      row.dataset.fileName = item.name;
-      row.dataset.repository = item.repository || '';
-      row.addEventListener('click', () => openDiffDrawer(index, row));
-      const badge = document.createElement('span');
-      badge.className = 'workspace-detail-file-badge';
-      badge.setAttribute('aria-hidden', 'true');
-      badge.textContent = getFileBadge(item.path);
-      const copy = document.createElement('div');
-      copy.className = 'workspace-detail-file-copy';
-      const name = document.createElement('div');
-      name.className = 'workspace-detail-file-name';
-      name.textContent = item.name;
-      const filePath = document.createElement('div');
-      filePath.className = 'workspace-detail-file-path';
-      filePath.textContent = item.path;
-      copy.append(name, filePath);
-      const meta = document.createElement('span');
-      meta.className = 'workspace-detail-file-meta';
-      meta.textContent = item.meta;
-      const openIcon = document.createElement('span');
-      openIcon.className = 'workspace-detail-file-open';
-      openIcon.setAttribute('aria-hidden', 'true');
-      openIcon.textContent = '›';
-      row.append(badge, copy, meta, openIcon);
-      return row;
-    }));
+    return;
   }
+  changeDetailFiles.replaceChildren(...fileItems.map((item, index) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'workspace-detail-file-row';
+    row.title = `查看变更代码：${item.title}`;
+    row.setAttribute('aria-label', `查看变更代码：${item.title}`);
+    row.dataset.filePath = item.requestPath || item.path;
+    row.dataset.fileName = item.name;
+    row.dataset.repository = item.repository || '';
+    row.addEventListener('click', () => openDiffDrawer(index, row));
+    const badge = document.createElement('span');
+    badge.className = 'workspace-detail-file-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = getFileBadge(item.path);
+    const copy = document.createElement('div');
+    copy.className = 'workspace-detail-file-copy';
+    const name = document.createElement('div');
+    name.className = 'workspace-detail-file-name';
+    name.textContent = item.name;
+    const filePath = document.createElement('div');
+    filePath.className = 'workspace-detail-file-path';
+    filePath.textContent = item.path;
+    copy.append(name, filePath);
+    const meta = document.createElement('span');
+    meta.className = 'workspace-detail-file-meta';
+    meta.textContent = item.meta;
+    const openIcon = document.createElement('span');
+    openIcon.className = 'workspace-detail-file-open';
+    openIcon.setAttribute('aria-hidden', 'true');
+    openIcon.textContent = '›';
+    row.append(badge, copy, meta, openIcon);
+    return row;
+  }));
+}
+
+// 按当前推断状态同步右侧文件列表：展示结果时补入证据引用文件，否则恢复基础列表，并重绘连接线。
+function syncDetailFilesWithInference(state) {
+  const result = state?.result && (state.state === 'ready' || state.state === 'stale')
+    ? state.result
+    : null;
+  const nextFiles = result ? mergeDetailFilesWithInference(baseDetailFiles, result) : baseDetailFiles;
+  const fileKey = (file) => `${normalizeDetailPath(file.repository)}\u0000${normalizeDetailPath(file.requestPath || file.path)}`;
+  const unchanged = nextFiles.length === activeDetailFiles.length
+    && nextFiles.every((file, index) => fileKey(file) === fileKey(activeDetailFiles[index]));
+  if (unchanged) return;
+  renderDetailFileRows(nextFiles);
+  scheduleDetailConnectorDraw();
+}
+
+// 渲染右侧三组信息：本次涉及的代码、空间中的仓库与理解材料。
+function renderChangeDetailSide(record) {
+  baseDetailFiles = getDetailFileItems(record);
+  renderDetailFileRows(baseDetailFiles);
 
   const repositories = activeSpace?.repositories || [];
   if (repositories.length === 0) {
@@ -1375,12 +1484,15 @@ function appendInferenceResult(container, result, meta) {
         for (const ref of decision.evidence) {
           const range = formatCodeRefRange(ref);
           const refLabel = `${ref.repository ? `${ref.repository} / ` : ''}${ref.path}`;
-          const chip = createInferenceElement(
-            'span',
-            'workspace-inference-ref',
-            range ? `${refLabel} · ${range}` : refLabel,
-          );
+          const chipText = range ? `${refLabel} · ${range}` : refLabel;
+          const chip = createInferenceElement('button', 'workspace-inference-ref', chipText);
+          chip.type = 'button';
           chip.title = refLabel;
+          chip.setAttribute('aria-label', `查看变更代码：${chipText}`);
+          chip.dataset.codeRefPath = ref.path;
+          chip.dataset.repository = ref.repository || '';
+          if (ref.lineStart) chip.dataset.lineStart = String(ref.lineStart);
+          if (ref.lineEnd) chip.dataset.lineEnd = String(ref.lineEnd);
           refs.append(chip);
         }
         copy.append(refs);
@@ -1484,6 +1596,8 @@ function renderInferenceState(record, state) {
       'workspace-detail-infobox',
       '这条记录已包含编码 AI 的作者自述，不提供第三方 AI 推断。',
     ));
+    syncDetailFilesWithInference(state);
+    scheduleDetailConnectorDraw();
     return;
   }
   const badges = {
@@ -1509,13 +1623,15 @@ function renderInferenceState(record, state) {
     ));
   }
   if (state.state === 'none') {
-    body.append(createInferenceElement(
-      'div',
-      'workspace-detail-infobox',
-      groupCount > 1
+    const hasAuthorNote = record?.status === 'author';
+    const message = hasAuthorNote
+      ? (groupCount > 1
+        ? '这些关联变更包含作者自述。你可以手动选择是否将关联记录的用户输入、最终回复和代码变更发送给第三方 AI，生成一次共享的 WhyWeave 推断。'
+        : '这条记录已包含作者自述。你可以手动选择是否将本轮用户输入、最后一条回复和代码变更发送给第三方 AI，生成独立的 WhyWeave 推断。')
+      : (groupCount > 1
         ? '这些关联变更没有捕获到作者自述。你可以手动选择是否将关联记录的用户输入、最终回复和代码变更发送给第三方 AI，生成一次共享的 WhyWeave 推断。'
-        : '这条记录没有捕获到作者自述。你可以手动选择是否将本轮用户输入、最终回复和代码变更发送给第三方 AI，生成独立的 WhyWeave 推断。',
-    ));
+        : '这条记录没有捕获到作者自述。你可以手动选择是否将本轮用户输入、最后一条回复和代码变更发送给第三方 AI，生成独立的 WhyWeave 推断。');
+    body.append(createInferenceElement('div', 'workspace-detail-infobox', message));
   } else if (state.state === 'failed') {
     body.append(createInferenceElement(
       'div',
@@ -1574,6 +1690,8 @@ function renderInferenceState(record, state) {
   }
   if (actions.childElementCount > 0) body.append(actions);
   appendInferenceEvidence(body, state.preview);
+  syncDetailFilesWithInference(state);
+  scheduleDetailConnectorDraw();
 }
 
 // 从主进程读取当前记录的推断状态；切换记录或离开详情后丢弃过期结果。
@@ -1581,15 +1699,11 @@ async function loadInferenceForRecord(record) {
   if (!record || !activeSpace) return;
   const token = ++inferenceRequestToken;
   activeInference = null;
-  if (record.status !== 'missing') {
-    activeInference = { state: 'not_applicable' };
-    renderInferenceState(record, activeInference);
-    return;
-  }
   changeDetailInferenceBadge.textContent = '读取中…';
   changeDetailInferenceBody.replaceChildren(
     createInferenceElement('div', 'workspace-detail-infobox', '正在读取推断状态…'),
   );
+  scheduleDetailConnectorDraw();
   try {
     const result = await window.whyWeave.getInference({
       directoryName: activeSpace.directoryName,
@@ -1690,6 +1804,11 @@ async function submitInferenceConfirm() {
 }
 
 function handleInferenceAction(event) {
+  const ref = event.target.closest('.workspace-inference-ref[data-code-ref-path]');
+  if (ref) {
+    openCodeRefDiff(ref);
+    return;
+  }
   const button = event.target.closest('[data-inference-action]');
   if (!button || button.disabled || !activeChangeRecord) return;
   if (button.dataset.inferenceAction === 'cancel') {
@@ -1704,15 +1823,8 @@ function handleInferenceAction(event) {
   }
 }
 
-function setCodePanelStatus(message) {
-  const status = document.createElement('div');
-  status.className = 'workspace-detail-code-status';
-  status.textContent = message;
-  changeDetailAuthorCodeBody.replaceChildren(status);
-}
-
 // 把快照返回的 diff 行渲染成带新旧行号与增删标记的代码块。
-function renderCodeLines(lines, container = changeDetailAuthorCodeBody) {
+function renderCodeLines(lines, container = workspaceDiffBody) {
   const fragment = document.createDocumentFragment();
   for (const line of lines) {
     const row = document.createElement('div');
@@ -1779,9 +1891,9 @@ function renderDiffHeader(file, index) {
     workspaceDiffMeta.append(range);
   }
 
-  workspaceDiffPrev.disabled = index <= 0;
-  workspaceDiffNext.disabled = index >= activeDetailFiles.length - 1;
-  workspaceDiffPosition.textContent = `${index + 1} / ${activeDetailFiles.length}`;
+  workspaceDiffPrev.disabled = index <= 0 || index >= activeDetailFiles.length;
+  workspaceDiffNext.disabled = index < 0 || index >= activeDetailFiles.length - 1;
+  workspaceDiffPosition.textContent = index >= 0 ? `${index + 1} / ${activeDetailFiles.length}` : '';
 }
 
 // 在抽屉头部追加本次 diff 的新增与删除行数统计。
@@ -1807,10 +1919,10 @@ function appendDiffStats(lines) {
   }
 }
 
-// 按 activeDetailFiles 中的索引读取对应文件变更，并在抽屉 body 中渲染统一 diff。
-async function loadDiffAtIndex(index) {
+// 按 activeDetailFiles 中的索引读取对应文件变更，并在抽屉 body 中渲染统一 diff；支持传入证据引用覆盖文件范围。
+async function loadDiffAtIndex(index, fileOverride = null) {
   const record = activeChangeRecord;
-  const file = activeDetailFiles[index];
+  const file = fileOverride || activeDetailFiles[index];
   if (!record || !file) return;
   activeDiffIndex = index;
   const token = ++diffRequestToken;
@@ -1860,14 +1972,41 @@ async function loadDiffAtIndex(index) {
   workspaceDiffFoot.textContent = footParts.join(' · ');
 }
 
-// 从右侧文件行打开 diff 抽屉，记录触发按钮以便关闭后恢复焦点。
-function openDiffDrawer(index, trigger) {
-  const file = activeDetailFiles[index];
+// 从右侧文件行打开 diff 抽屉，记录触发按钮以便关闭后恢复焦点；可覆盖文件项以展示指定证据范围。
+function openDiffDrawer(index, trigger, fileOverride = null) {
+  const file = fileOverride || activeDetailFiles[index];
   if (!file) return;
   diffTriggerElement = trigger || null;
   workspaceDiffDrawer.hidden = false;
   workspaceDiffPanel.focus({ preventScroll: true });
-  void loadDiffAtIndex(index);
+  void loadDiffAtIndex(index, fileOverride);
+}
+
+// 点击推断证据或作者代码引用时打开对应快照 diff；输入触发按钮，复用右侧已有文件项以保持高亮与导航，无返回值。
+function openCodeRefDiff(trigger) {
+  if (!activeChangeRecord || !trigger) return;
+  const refPath = normalizeDetailPath(trigger.dataset.codeRefPath);
+  if (!refPath) return;
+  const parsedStart = Number(trigger.dataset.lineStart);
+  const parsedEnd = Number(trigger.dataset.lineEnd);
+  const refRepository = trigger.dataset.repository || '';
+  const ref = {
+    path: refPath,
+    repository: refRepository,
+    lineStart: Number.isInteger(parsedStart) && parsedStart > 0 ? parsedStart : null,
+    lineEnd: Number.isInteger(parsedEnd) && parsedEnd > 0 ? parsedEnd : null,
+  };
+  const index = findDetailFileIndexForRef(ref.path, ref.repository);
+  const baseFile = index >= 0 ? activeDetailFiles[index] : null;
+  const file = baseFile
+    ? {
+      ...baseFile,
+      repository: baseFile.repository || resolveRepositoryRootForRef(ref.repository),
+      lineStart: ref.lineStart || baseFile.lineStart,
+      lineEnd: ref.lineStart ? (ref.lineEnd || ref.lineStart) : baseFile.lineEnd,
+    }
+    : createDetailFileFromRef(ref);
+  openDiffDrawer(index, trigger, file);
 }
 
 // 关闭 diff 抽屉并清理请求；restoreFocus 为 false 时不等焦点回到原文件行。
@@ -1886,7 +2025,7 @@ function closeDiffDrawer({ restoreFocus = true } = {}) {
   setDiffStatus('');
   activeDiffIndex = -1;
   highlightDiffFileRow(-1);
-  const trigger = rows[closedIndex] || diffTriggerElement;
+  const trigger = diffTriggerElement || rows[closedIndex];
   diffTriggerElement = null;
   if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
 }
@@ -1910,64 +2049,6 @@ function trapDiffDrawerFocus(event) {
     event.preventDefault();
     first.focus();
   }
-}
-
-// 展开或收起作者说明中的首个代码锚点，按需读取记录快照中的 diff 或未跟踪文件内容。
-async function toggleAuthorCodeExpansion() {
-  const record = activeChangeRecord;
-  const ref = record?.codeRefs?.[0];
-  if (!ref) return;
-
-  const isExpanded = changeDetailAuthorCode.getAttribute('aria-expanded') === 'true';
-  if (isExpanded) {
-    changeDetailAuthorCode.setAttribute('aria-expanded', 'false');
-    changeDetailAuthorCode.setAttribute('aria-label', `展开变更代码：${ref.path}`);
-    changeDetailAuthorCodePanel.hidden = true;
-    scheduleDetailConnectorDraw();
-    return;
-  }
-
-  changeDetailAuthorCode.setAttribute('aria-expanded', 'true');
-  changeDetailAuthorCode.setAttribute('aria-label', `收起变更代码：${ref.path}`);
-  changeDetailAuthorCodePanel.hidden = false;
-  changeDetailAuthorCodeSource.textContent = formatCodeRefRange(ref);
-  setCodePanelStatus('正在读取变更代码…');
-  scheduleDetailConnectorDraw();
-
-  let result;
-  try {
-    result = await window.whyWeave.readChangeCode({
-      snapshotRefs: record.snapshotRefs || [],
-      repositoryRoots: ref.repository ? [ref.repository] : (record.repositories || []).map((repository) => repository.path),
-      path: ref.path,
-      lineStart: ref.lineStart,
-      lineEnd: ref.lineEnd,
-    });
-  } catch {
-    result = null;
-  }
-
-  if (record !== activeChangeRecord || ref !== activeChangeRecord?.codeRefs?.[0]) return;
-  if (!result?.ok) {
-    setCodePanelStatus(result?.message || '读取变更代码失败。');
-    return;
-  }
-  if (!result.found) {
-    setCodePanelStatus(result.message || '没有找到变更代码。');
-    return;
-  }
-  const lines = Array.isArray(result.lines) ? result.lines : [];
-  if (lines.length === 0) {
-    setCodePanelStatus(result.message || '指定行范围内没有捕获到变更。');
-    return;
-  }
-  const kindLabel = result.kind === 'file' ? '未跟踪文件' : '快照 diff';
-  changeDetailAuthorCodeSource.textContent = [
-    kindLabel,
-    formatCodeRefRange(ref),
-    result.truncated ? '已截断' : '',
-  ].filter(Boolean).join(' · ');
-  renderCodeLines(lines);
 }
 
 // 打开详情时自动标记记录为已查看：先即时更新角标，再异步持久化；失败时回滚为待查看。
@@ -3245,16 +3326,20 @@ function fillLlmSettingsForm(config, defaults) {
   llmModelInput.value = merged.model || '';
   llmTemperatureInput.value = String(merged.temperature ?? 0.2);
   llmMaxTokensInput.value = String(merged.maxTokens ?? 1500);
-  llmTimeoutInput.value = String(merged.timeoutMs ?? 60000);
+  llmTimeoutInput.value = String(merged.timeoutMs ?? 300000);
   llmResponseFormatInput.checked = merged.responseFormat !== false;
+  llmDisableThinkingInput.checked = merged.disableThinking === true;
   llmApiKeyInput.value = '';
   llmClearKeyInput.checked = false;
   llmApiKeyInput.disabled = false;
   updateLlmApiKeyHint(config);
 }
 
+// 打开 AI 模型配置弹窗，读取当前生效配置并填充表单，同时使旧的连通性测试结果失效。
 async function openLlmSettingsView() {
+  llmSettingsTestToken += 1;
   showLlmSettingsStatus('');
+  updateLlmSettingsBusyState();
   closeLlmSettingsButton.focus();
   try {
     const result = await window.whyWeave.getInferenceConfig();
@@ -3271,10 +3356,19 @@ async function openLlmSettingsView() {
 }
 
 function closeLlmSettingsView() {
+  llmSettingsTestToken += 1;
   llmApiKeyInput.value = '';
   llmClearKeyInput.checked = false;
   llmApiKeyInput.disabled = false;
   window.location.hash = '';
+}
+
+// 根据保存或连通性测试状态统一禁用设置页的保存、测试与重置按钮，避免并发操作。
+function updateLlmSettingsBusyState() {
+  const busy = llmSettingsSaving || llmSettingsTesting;
+  llmSettingsSave.disabled = busy;
+  llmSettingsTest.disabled = busy;
+  llmSettingsReset.disabled = busy;
 }
 
 // 只重置生成参数为推荐默认值，不影响接口地址、模型和已保存密钥。
@@ -3282,8 +3376,9 @@ function resetLlmRecommendedParams() {
   const defaults = llmSettingsDefaults || {};
   llmTemperatureInput.value = String(defaults.temperature ?? 0.2);
   llmMaxTokensInput.value = String(defaults.maxTokens ?? 1500);
-  llmTimeoutInput.value = String(defaults.timeoutMs ?? 60000);
+  llmTimeoutInput.value = String(defaults.timeoutMs ?? 300000);
   llmResponseFormatInput.checked = defaults.responseFormat !== false;
+  llmDisableThinkingInput.checked = defaults.disableThinking === true;
   showLlmSettingsStatus('已填入推荐参数，点击“保存设置”后生效。');
 }
 
@@ -3329,20 +3424,22 @@ function collectLlmSettingsPayload() {
       maxTokens,
       timeoutMs,
       responseFormat: llmResponseFormatInput.checked,
+      disableThinking: llmDisableThinkingInput.checked,
     },
   };
 }
 
 // 保存模型设置到主进程；成功后刷新设置状态并在变更详情可见时重新读取推断状态。
+// 保存模型设置到主进程；成功后刷新提示与界面状态，并在变更详情可见时重新读取推断。
 async function saveLlmSettings() {
-  if (llmSettingsSaving) return;
+  if (llmSettingsSaving || llmSettingsTesting) return;
   const collected = collectLlmSettingsPayload();
   if (!collected.ok) {
     showLlmSettingsStatus(collected.message, true);
     return;
   }
   llmSettingsSaving = true;
-  llmSettingsSave.disabled = true;
+  updateLlmSettingsBusyState();
   showLlmSettingsStatus('正在保存…');
   try {
     const result = await window.whyWeave.saveInferenceConfig(collected.payload);
@@ -3364,7 +3461,36 @@ async function saveLlmSettings() {
     showLlmSettingsStatus('保存设置失败，请重试。', true);
   } finally {
     llmSettingsSaving = false;
-    llmSettingsSave.disabled = false;
+    updateLlmSettingsBusyState();
+  }
+}
+
+// 用当前表单（含未保存改动）测试模型连通性，不保存配置；关闭弹窗后返回的状态会被忽略。
+async function testLlmSettings() {
+  if (llmSettingsSaving || llmSettingsTesting) return;
+  const collected = collectLlmSettingsPayload();
+  if (!collected.ok) {
+    showLlmSettingsStatus(collected.message, true);
+    return;
+  }
+  const token = llmSettingsTestToken;
+  llmSettingsTesting = true;
+  updateLlmSettingsBusyState();
+  showLlmSettingsStatus('正在测试连通性…');
+  try {
+    const result = await window.whyWeave.testInferenceConnection(collected.payload);
+    if (token !== llmSettingsTestToken) return;
+    if (!result?.ok) {
+      showLlmSettingsStatus(result?.message || '连通性测试失败。', true);
+      return;
+    }
+    showLlmSettingsStatus(result.message || '连通性测试成功。');
+  } catch {
+    if (token !== llmSettingsTestToken) return;
+    showLlmSettingsStatus('连通性测试失败，请检查网络或配置后重试。', true);
+  } finally {
+    llmSettingsTesting = false;
+    updateLlmSettingsBusyState();
   }
 }
 
@@ -3566,6 +3692,9 @@ llmSettingsSave.addEventListener('click', () => {
   void saveLlmSettings();
 });
 llmSettingsReset.addEventListener('click', resetLlmRecommendedParams);
+llmSettingsTest.addEventListener('click', () => {
+  void testLlmSettings();
+});
 llmSettingsForm.addEventListener('submit', (event) => {
   event.preventDefault();
   void saveLlmSettings();
@@ -3609,9 +3738,7 @@ document.addEventListener('keydown', (event) => {
   else if (window.location.hash === '#hook-setup') closeHookSetupView();
   else if (window.location.hash === '#llm-settings') closeLlmSettingsView();
   else if (!workspaceDiffDrawer.hidden) closeDiffDrawer();
-  else if (!workspaceChangeDetail.hidden && !changeDetailAuthorCodePanel.hidden) {
-    void toggleAuthorCodeExpansion();
-  } else if (!workspaceChangeDetail.hidden) closeChangeDetail();
+  else if (!workspaceChangeDetail.hidden) closeChangeDetail();
 });
 
 changeDetailBack.addEventListener('click', closeChangeDetail);
@@ -3625,7 +3752,7 @@ inferenceConfirmSubmit.addEventListener('click', () => {
   void submitInferenceConfirm();
 });
 changeDetailAuthorCode.addEventListener('click', () => {
-  void toggleAuthorCodeExpansion();
+  openCodeRefDiff(changeDetailAuthorCode);
 });
 changeDetailUserPromptToggle.addEventListener('click', () => {
   toggleConversationText(changeDetailUserPrompt, changeDetailUserPromptToggle);

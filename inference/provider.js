@@ -1,19 +1,24 @@
 // 创建时间：2026-12-15
 // 创建者：pj
-// 作用：读写第三方 AI 推断配置并调用 OpenAI 兼容的聊天补全接口，不向渲染进程暴露密钥。
+// 作用：读写 AI 模型配置、调用 OpenAI 兼容的聊天补全接口并执行连通性测试，不向渲染进程暴露密钥。
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const CONFIG_FILE_NAME = 'inference-config.json';
+const CONNECTION_TEST_PROMPTS = Object.freeze({
+  system: '你是连通性测试助手，只返回一个简短的 JSON 对象。',
+  user: '请只返回 JSON：{"ok": true}',
+});
 const INFERENCE_DEFAULTS = Object.freeze({
   provider: 'openai-compatible',
   baseUrl: 'https://api.openai.com/v1',
   model: 'gpt-4o-mini',
   temperature: 0.2,
   maxTokens: 1500,
-  timeoutMs: 60000,
+  timeoutMs: 300000,
   responseFormat: true,
+  disableThinking: false,
 });
 
 function createProviderError(code, message) {
@@ -100,6 +105,9 @@ async function getInferenceConfig(userDataDirectory) {
   const responseFormat = typeof fileConfig.responseFormat === 'boolean'
     ? fileConfig.responseFormat
     : INFERENCE_DEFAULTS.responseFormat;
+  const disableThinking = typeof fileConfig.disableThinking === 'boolean'
+    ? fileConfig.disableThinking
+    : INFERENCE_DEFAULTS.disableThinking;
   return {
     provider: INFERENCE_DEFAULTS.provider,
     baseUrl: baseUrl.replace(/\/+$/, ''),
@@ -110,6 +118,7 @@ async function getInferenceConfig(userDataDirectory) {
     maxTokens,
     timeoutMs,
     responseFormat,
+    disableThinking,
   };
 }
 
@@ -123,6 +132,7 @@ function getPublicInferenceConfig(config) {
     maxTokens: config.maxTokens,
     timeoutMs: config.timeoutMs,
     responseFormat: config.responseFormat,
+    disableThinking: config.disableThinking === true,
     configured: Boolean(config.apiKey),
     apiKeySource: config.apiKeySource || (config.apiKey ? 'file' : 'none'),
   };
@@ -157,6 +167,7 @@ function validateSettingsInput(input, existingConfig) {
     return { ok: false, message: '超时时间需为 1000 到 600000 毫秒之间的整数。' };
   }
   const responseFormat = input?.responseFormat !== false;
+  const disableThinking = input?.disableThinking === true;
 
   const clearApiKey = input?.clearApiKey === true;
   const submittedKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : '';
@@ -175,6 +186,7 @@ function validateSettingsInput(input, existingConfig) {
       maxTokens,
       timeoutMs,
       responseFormat,
+      disableThinking,
       clearApiKey,
       submittedKey,
     },
@@ -196,6 +208,7 @@ async function saveInferenceConfig(userDataDirectory, input) {
     maxTokens: settings.maxTokens,
     timeoutMs: settings.timeoutMs,
     responseFormat: settings.responseFormat,
+    disableThinking: settings.disableThinking,
   };
   const previousStoredKey = readStoredApiKey(raw);
   if (settings.clearApiKey) {
@@ -229,6 +242,66 @@ async function saveInferenceConfig(userDataDirectory, input) {
   return { ok: true, config: getPublicInferenceConfig(updated), defaults: INFERENCE_DEFAULTS };
 }
 
+// 基于当前表单与已保存配置构造连通性测试配置，不写入文件；环境变量与已保存密钥沿用实际推断的优先级。
+async function resolveTestConfig(userDataDirectory, input) {
+  const existing = await getInferenceConfig(userDataDirectory);
+  const validated = validateSettingsInput(input, existing);
+  if (!validated.ok) return validated;
+  const settings = validated.settings;
+  const env = process.env;
+  const envApiKey = String(env.WHYWEAVE_INFERENCE_API_KEY || '').trim();
+  let apiKey = envApiKey;
+  if (!apiKey && !settings.clearApiKey) apiKey = settings.submittedKey || existing.apiKey;
+  if (!apiKey) return { ok: false, message: '请填写 API Key。' };
+  const baseUrl = String(env.WHYWEAVE_INFERENCE_BASE_URL || settings.baseUrl).trim().replace(/\/+$/, '');
+  const model = String(env.WHYWEAVE_INFERENCE_MODEL || settings.model).trim();
+  return {
+    ok: true,
+    config: {
+      provider: INFERENCE_DEFAULTS.provider,
+      baseUrl,
+      model,
+      apiKey,
+      apiKeySource: envApiKey ? 'environment' : (settings.submittedKey ? 'file' : existing.apiKeySource),
+      temperature: settings.temperature,
+      maxTokens: settings.maxTokens,
+      timeoutMs: settings.timeoutMs,
+      responseFormat: settings.responseFormat,
+      disableThinking: settings.disableThinking,
+    },
+  };
+}
+
+// 使用当前表单参数（未保存也生效）向模型发送最小请求测试连通性，返回耗时与模型名，不返回密钥。
+async function testInferenceConnection(userDataDirectory, input) {
+  const resolved = await resolveTestConfig(userDataDirectory, input);
+  if (!resolved.ok) return resolved;
+  const startedAt = Date.now();
+  const testConfig = {
+    ...resolved.config,
+    maxTokens: Math.min(resolved.config.maxTokens, 64),
+  };
+  try {
+    const response = await requestInference(CONNECTION_TEST_PROMPTS, testConfig);
+    const latencyMs = Date.now() - startedAt;
+    const responseModel = typeof response.model === 'string' && response.model.trim()
+      ? response.model.trim().slice(0, 120)
+      : resolved.config.model;
+    return {
+      ok: true,
+      latencyMs,
+      model: responseModel,
+      message: `连通性测试成功：模型 ${responseModel} 响应正常（耗时 ${latencyMs} ms）。`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      code: error.code || 'PROVIDER_TEST_FAILED',
+      message: error.message || '连通性测试失败。',
+    };
+  }
+}
+
 // 从错误响应体中提取可读信息，避免把完整响应或密钥写入日志。
 async function readErrorMessage(response) {
   try {
@@ -240,7 +313,7 @@ async function readErrorMessage(response) {
   return `HTTP ${response.status}`;
 }
 
-// 根据配置构造聊天补全请求体；关闭 responseFormat 时不发送 response_format 字段。
+// 根据配置构造聊天补全请求体；关闭 responseFormat 时不发送 response_format 字段，开启 disableThinking 时发送 enable_thinking: false。
 function buildRequestBody(prompts, config) {
   const body = {
     model: config.model,
@@ -252,6 +325,7 @@ function buildRequestBody(prompts, config) {
     ],
   };
   if (config.responseFormat !== false) body.response_format = { type: 'json_object' };
+  if (config.disableThinking === true) body.enable_thinking = false;
   return body;
 }
 
@@ -293,6 +367,12 @@ async function requestInference(prompts, config, externalSignal) {
           `模型服务不支持 response_format：${detail}。请在设置中关闭“支持 response_format”后重试。`,
         );
       }
+      if (response.status === 400 && /enable_thinking/i.test(detail)) {
+        throw createProviderError(
+          'PROVIDER_THINKING_UNSUPPORTED',
+          `模型服务不支持关闭思考模式：${detail}。请在设置中取消勾选“关闭模型思考模式”后重试。`,
+        );
+      }
       throw createProviderError('PROVIDER_HTTP_ERROR', `模型服务返回错误：${detail}`);
     }
     const data = await response.json();
@@ -327,4 +407,5 @@ module.exports = {
   getPublicInferenceConfig,
   saveInferenceConfig,
   requestInference,
+  testInferenceConnection,
 };

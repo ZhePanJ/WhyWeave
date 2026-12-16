@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('whyWeave', {
   cancelInference: (payload) => ipcRenderer.invoke('inferences:cancel', payload),
   getInferenceConfig: () => ipcRenderer.invoke('inferences:config:get'),
   saveInferenceConfig: (payload) => ipcRenderer.invoke('inferences:config:save', payload),
+  testInferenceConnection: (payload) => ipcRenderer.invoke('inferences:config:test', payload),
   onInferenceUpdated: (callback) => {
     const listener = (_event, update) => callback(update);
     ipcRenderer.on('inferences:updated', listener);

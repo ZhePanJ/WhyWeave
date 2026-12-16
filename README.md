@@ -22,3 +22,18 @@ npm run hook:package
 ```
 
 To build a packaged Electron app with the Hook sidecar included, run `npm run package` after root dependencies are installed. `npm run package:dir` creates an unpacked app directory for inspection. Both commands build a host-platform Hook executable first. The sidecar requires Git at runtime for repository snapshots. See the [Hook writer guide](hook/README.md) or its [Chinese version](hook/README.zh-CN.md) for Codex/Qoder configuration and capture details.
+
+## Package for each platform
+
+The platform scripts build a matching Hook sidecar into `dist/hook/<platform>-<arch>/` and invoke `electron-builder` with a generated config that points `extraResources` at that directory, so `hook/release` is left untouched. Artifacts are written to `dist/electron`.
+
+```sh
+npm run package:mac          # macOS, current host architecture
+npm run package:mac:arm64
+npm run package:mac:x64
+npm run package:win          # Windows x64 (NSIS installer)
+npm run package:linux        # Linux x64 (AppImage)
+npm run package:win -- --dir # unpacked app directory for quick verification
+```
+
+Root and Hook dependencies should already be installed (`npm install` and `npm install --prefix hook`); missing Hook dependencies are installed automatically before building. Cross-platform packaging downloads the target Electron distribution and pkg base binaries on first use. Building macOS artifacts requires macOS, building the Windows installer on macOS/Linux may require Wine, and building Linux AppImage on non-Linux hosts may require additional cross-build tooling.

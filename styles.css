@@ -1720,41 +1720,6 @@ h1 {
 .workspace-detail-code-toggle {
   display: inline-block;
   color: #98a3af;
-  transition: transform 0.15s ease;
-}
-
-.workspace-detail-code-link[aria-expanded="true"] .workspace-detail-code-toggle {
-  transform: rotate(180deg);
-}
-
-.workspace-detail-code-panel {
-  margin-top: 10px;
-  overflow: hidden;
-  background: #fbfcfd;
-  border: 1px solid #e8edf2;
-  border-radius: 8px;
-}
-
-.workspace-detail-code-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 11px;
-  color: #7c8996;
-  background: #f5f8fa;
-  border-bottom: 1px solid #e8edf2;
-  font-size: 9px;
-}
-
-.workspace-detail-code-body {
-  max-height: 360px;
-  padding: 7px 0;
-  overflow: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
-  line-height: 1.7;
-  tab-size: 4;
 }
 
 .workspace-detail-code-line {
@@ -1814,14 +1779,6 @@ h1 {
 
 .workspace-detail-code-line.is-hunk:first-child {
   margin-top: 0;
-}
-
-.workspace-detail-code-status {
-  padding: 16px 12px;
-  color: #9aa4af;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 10px;
-  line-height: 1.7;
 }
 
 .workspace-detail-infobox {
@@ -1951,7 +1908,23 @@ h1 {
   background: #f5f8fa;
   border: 1px solid #eef1f3;
   border-radius: 4px;
+  font: inherit;
   font-size: 9px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.workspace-inference-ref:hover {
+  color: #3f6d9f;
+  background: #eef4fb;
+  border-color: #d8e4f0;
+}
+
+.workspace-inference-ref:focus-visible {
+  outline: 2px solid #9dc0e3;
+  outline-offset: 1px;
 }
 
 .workspace-inference-uncertainties {
@@ -3870,7 +3843,8 @@ button.workspace-related-record-row:focus-visible {
 }
 
 .hook-setup-install:disabled,
-.hook-setup-reinstall:disabled {
+.hook-setup-reinstall:disabled,
+.hook-setup-later:disabled {
   color: #9aa8b8;
   background: #eef1f4;
   border-color: #eef1f4;

@@ -8,6 +8,7 @@
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data:; font-src 'self' data:"
     />
     <title></title>
+    <link rel="icon" type="image/png" href="assets/icon.png" />
     <link rel="stylesheet" href="styles.css" />
     <script src="node_modules/monaco-editor/min/vs/loader.js"></script>
     <script src="renderer.js" defer></script>
@@ -184,7 +185,7 @@
                 <span class="eyebrow-dot" aria-hidden="true"></span>
                 设置
               </div>
-              <h1 id="llm-settings-title">配置第三方 AI 推断</h1>
+              <h1 id="llm-settings-title">AI模型配置</h1>
               <p>连接 OpenAI 兼容的 Chat Completions 接口，仅在你在变更详情中手动确认后调用。</p>
             </div>
             <button
@@ -258,7 +259,7 @@
                 <label class="llm-settings-field" for="llm-timeout">
                   <span>请求超时（毫秒）</span>
                   <input id="llm-timeout" name="timeoutMs" type="number" min="1000" max="600000" step="1000" />
-                  <small class="llm-settings-hint">推荐 60000；推理较慢的模型可适当调大。</small>
+                  <small class="llm-settings-hint">推荐 300000；推理较慢的模型可适当调大。</small>
                 </label>
               </div>
               <label class="llm-settings-check" for="llm-response-format">
@@ -267,6 +268,13 @@
               </label>
               <small class="llm-settings-hint">
                 开启时请求模型强制输出 JSON。若模型或网关不支持并返回 400，关闭后仍会按提示词要求输出 JSON 并容错解析。
+              </small>
+              <label class="llm-settings-check" for="llm-disable-thinking">
+                <input id="llm-disable-thinking" type="checkbox" />
+                <span>关闭模型思考模式（enable_thinking: false）</span>
+              </label>
+              <small class="llm-settings-hint">
+                适用于默认开启思考模式的 Qwen3.8 等模型，可显著缩短响应时间。部分模型不支持关闭并会返回 400，此时请取消勾选。
               </small>
             </div>
           </form>
@@ -281,6 +289,7 @@
               恢复推荐参数
             </button>
             <div class="hook-setup-actions">
+              <button class="hook-setup-later" id="llm-settings-test" type="button">测试连通性</button>
               <button class="hook-setup-later" id="llm-settings-cancel" type="button">取消</button>
               <button class="hook-setup-install" id="llm-settings-save" type="button">保存设置</button>
             </div>
@@ -698,19 +707,12 @@
                           <span class="workspace-missing-icon" aria-hidden="true">ⓘ</span>
                           <span>本轮最终回复中没有找到结构化的 AI 作者说明，这里只展示捕获到的会话与变更摘要。</span>
                         </div>
-                        <button class="workspace-detail-code-link" id="change-detail-author-code" type="button" aria-expanded="false" aria-controls="change-detail-author-code-panel" hidden>
+                        <button class="workspace-detail-code-link" id="change-detail-author-code" type="button" hidden>
                           <span aria-hidden="true">⌘</span>
                           <span id="change-detail-author-code-path"></span>
                           <span class="workspace-detail-code-link-meta" id="change-detail-author-code-meta"></span>
-                          <span class="workspace-detail-code-toggle" id="change-detail-author-code-toggle" aria-hidden="true">⌄</span>
+                          <span class="workspace-detail-code-toggle" id="change-detail-author-code-toggle" aria-hidden="true">›</span>
                         </button>
-                        <div class="workspace-detail-code-panel" id="change-detail-author-code-panel" hidden>
-                          <div class="workspace-detail-code-panel-head">
-                            <span>变更代码</span>
-                            <span id="change-detail-author-code-source"></span>
-                          </div>
-                          <div class="workspace-detail-code-body" id="change-detail-author-code-body"></div>
-                        </div>
                       </div>
                     </section>
 

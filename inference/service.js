@@ -3,6 +3,7 @@
 // 作用：编排第三方 AI 推断流程：校验记录与配置、构造证据、单任务调度、调用模型、校验并持久化结果。
 
 const { listSpaceChangeRecords } = require('../capture-reader');
+const { FEATURE_FLAGS } = require('../feature-flags');
 const { buildEvidenceBundle, summarizeEvidence } = require('./evidence');
 const { PROMPT_VERSION, buildInferencePrompts } = require('./prompt');
 const {
@@ -19,6 +20,7 @@ const {
 } = require('./store');
 
 const activeJobs = new Map();
+const allowInferenceForAuthorRecords = FEATURE_FLAGS.inferenceForAuthorRecords === true;
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{20,}\b/,
@@ -95,12 +97,12 @@ function buildStoredState(stored, config, preview, bundle) {
   };
 }
 
-// 查询一条记录的推断状态：关联组共享结果，已有作者自述时直接返回 not_applicable。
+// 查询一条记录的推断状态：关联组共享结果；未开启全量推断且已有作者自述时返回 not_applicable。
 async function getInferenceState({ captureV1Directory, space, recordId, userDataDirectory }) {
   const found = await findRecord(captureV1Directory, space, recordId);
   if (!found.ok) return found;
   const config = await getInferenceConfig(userDataDirectory);
-  if (found.record.status !== 'missing') {
+  if (!allowInferenceForAuthorRecords && found.record.status !== 'missing') {
     return { ok: true, state: 'not_applicable', config: getPublicInferenceConfig(config) };
   }
   const groupRecordIds = found.groupRecordIds;
@@ -215,7 +217,7 @@ async function generateInferenceState({
 }) {
   const found = await findRecord(captureV1Directory, space, recordId);
   if (!found.ok) return found;
-  if (found.record.status !== 'missing') {
+  if (!allowInferenceForAuthorRecords && found.record.status !== 'missing') {
     return { ok: false, message: '这条记录已有作者自述，无需生成第三方 AI 推断。' };
   }
   const groupRecordIds = found.groupRecordIds;

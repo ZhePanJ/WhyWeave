@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">WhyWeave app icon</title>
+  <desc id="desc">A white woven W on a calm blue rounded square.</desc>
+  <rect width="128" height="128" rx="29" fill="#386FC2"/>
+  <path
+    d="M25 37
+       C32 37 35 89 46 89
+       C55 89 58 56 64 56
+       C70 56 74 89 83 89
+       C94 89 97 37 103 37"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="10"
+    stroke-linecap="round"
+    stroke-linejoin="round"/>
+  <path
+    d="M57 66 C60 60 68 60 71 66"
+    fill="none"
+    stroke="#9ADCC4"
+    stroke-width="6"
+    stroke-linecap="round"/>
+</svg>

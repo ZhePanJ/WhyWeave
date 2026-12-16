@@ -20,9 +20,13 @@ const {
   getInferenceConfig,
   getPublicInferenceConfig,
   saveInferenceConfig,
+  testInferenceConnection,
 } = require('./inference/provider');
 
 app.setName('WhyWeave');
+
+const APP_ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
+const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
 
 const execFileAsync = promisify(execFile);
 const SPACE_METADATA_FILE = 'space.json';
@@ -797,6 +801,10 @@ ipcMain.handle('inferences:config:save', async (_event, payload) => (
   saveInferenceConfig(app.getPath('userData'), payload || {})
 ));
 
+ipcMain.handle('inferences:config:test', async (_event, payload) => (
+  testInferenceConnection(app.getPath('userData'), payload || {})
+));
+
 ipcMain.handle('spaces:pick-repository', pickGitRepository);
 ipcMain.handle('spaces:create', (_event, payload) => createProjectSpace(payload));
 ipcMain.handle('spaces:list', () => listProjectSpaces());
@@ -1028,11 +1036,13 @@ function scheduleWindowStateSave(window) {
   windowStateSaveTimer.unref?.();
 }
 
+// 创建主窗口并恢复上次窗口位置与尺寸，同时设置窗口图标供任务栏与开发环境使用。
 function createWindow() {
   const initialState = getInitialWindowState();
   const windowOptions = {
     ...initialState.bounds,
     title: '',
+    icon: APP_ICON_PATH,
     minWidth: Math.min(MIN_WINDOW_SIZE.width, initialState.bounds.width),
     minHeight: Math.min(MIN_WINDOW_SIZE.height, initialState.bounds.height),
     center: initialState.center,
@@ -1079,6 +1089,12 @@ function createWindow() {
 
 app.whenReady().then(() => {
   registerHookOnboardingIpc();
+  const dockIconPath = process.platform === 'darwin' && fs.existsSync(APP_DOCK_ICON_PATH)
+    ? APP_DOCK_ICON_PATH
+    : APP_ICON_PATH;
+  if (process.platform === 'darwin' && app.dock && fs.existsSync(dockIconPath)) {
+    app.dock.setIcon(dockIconPath);
+  }
   installApplicationMenu();
   createWindow();
 

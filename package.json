@@ -10,8 +10,13 @@
     "start": "electron .",
     "hook:build": "npm --prefix hook run build",
     "hook:package": "npm --prefix hook run package",
-    "package:dir": "npm install --prefix hook && npm run hook:package && electron-builder --dir",
-    "package": "npm install --prefix hook && npm run hook:package && electron-builder"
+    "package": "node scripts/package-platform.js --platform host --arch host",
+    "package:dir": "node scripts/package-platform.js --platform host --arch host --dir",
+    "package:mac": "node scripts/package-platform.js --platform mac --arch host",
+    "package:mac:arm64": "node scripts/package-platform.js --platform mac --arch arm64",
+    "package:mac:x64": "node scripts/package-platform.js --platform mac --arch x64",
+    "package:win": "node scripts/package-platform.js --platform win --arch x64",
+    "package:linux": "node scripts/package-platform.js --platform linux --arch x64"
   },
   "build": {
     "appId": "com.whyweave.desktop",
@@ -19,9 +24,20 @@
     "directories": {
       "output": "dist/electron"
     },
+    "mac": {
+      "icon": "build/icon.icns"
+    },
+    "win": {
+      "icon": "build/icon.ico"
+    },
+    "linux": {
+      "icon": "build/icon.png"
+    },
     "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
+      "feature-flags.js",
+      "assets/**",
       "hook-onboarding.js",
       "capture-reader.js",
       "project-diff.js",

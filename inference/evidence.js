@@ -109,18 +109,123 @@ function truncateText(text, maxChars, label, omissions) {
   return `${text.slice(0, maxChars)}\n…[${label}已截断]`;
 }
 
-// 从 patch 的 hunk 头解析新文件行号范围，用于校验模型引用的行号是否落在捕获范围内。
-function parseHunkRanges(sectionText) {
-  const ranges = [];
-  const pattern = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
-  let match;
-  while ((match = pattern.exec(sectionText)) !== null) {
-    const start = Number(match[1]);
-    const count = match[2] === undefined ? 1 : Number(match[2]);
-    if (!Number.isFinite(start) || start < 1) continue;
-    ranges.push({ start, end: start + Math.max(count - 1, 0) });
+// 解析单行 hunk 头中的新旧行号、行数与尾部上下文标签；格式不合法时返回 null。
+function parseHunkHeader(line) {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line || '');
+  if (!match) return null;
+  const oldStart = Number(match[1]);
+  const oldCount = match[2] === undefined ? 1 : Number(match[2]);
+  const newStart = Number(match[3]);
+  const newCount = match[4] === undefined ? 1 : Number(match[4]);
+  if (!Number.isFinite(oldStart) || !Number.isFinite(oldCount)
+    || !Number.isFinite(newStart) || !Number.isFinite(newCount)) return null;
+  return {
+    oldStart,
+    oldCount,
+    newStart,
+    newCount,
+    tail: match[5] || '',
+  };
+}
+
+// 输入一条完整 hunk 文本，输出行数组、行号元数据与可引用的新文件行号范围；头部不合法时返回 null。
+function createHunkSegment(text) {
+  const lines = text.split('\n');
+  const header = parseHunkHeader(lines[0]);
+  if (!header) return null;
+  return {
+    text,
+    lines,
+    oldStart: header.oldStart,
+    oldCount: header.oldCount,
+    newStart: header.newStart,
+    newCount: header.newCount,
+    tail: header.tail,
+    lineCount: lines.length,
+    range: { start: header.newStart, end: header.newStart + Math.max(header.newCount - 1, 0) },
+  };
+}
+
+// 根据起始行号、上下文标签与保留的正文行重新生成带准确计数的 hunk 文本与行号范围。
+function buildHunkText(meta, keptLines) {
+  let oldCount = 0;
+  let newCount = 0;
+  for (const line of keptLines) {
+    if (line.startsWith('\\')) continue;
+    if (line.startsWith('-')) oldCount += 1;
+    else if (line.startsWith('+')) newCount += 1;
+    else if (line.startsWith(' ')) {
+      oldCount += 1;
+      newCount += 1;
+    }
   }
-  return ranges;
+  const formatRange = (start, count) => (count === 1 ? `${start}` : `${start},${count}`);
+  const headerLine = `@@ -${formatRange(meta.oldStart, oldCount)} +${formatRange(meta.newStart, newCount)} @@${meta.tail}`;
+  return {
+    text: [headerLine, ...keptLines].join('\n'),
+    lineCount: keptLines.length + 1,
+    range: { start: meta.newStart, end: meta.newStart + Math.max(newCount - 1, 0) },
+  };
+}
+
+// 把新文件起始行与行数格式化为紧凑的行范围说明，用于省略提示和遗漏记录。
+function formatNewFileRange(start, count) {
+  const normalizedCount = Number.isFinite(count) ? Math.max(count, 0) : 0;
+  if (normalizedCount <= 1) return `新文件行 ${start}`;
+  return `新文件行 ${start}-${start + normalizedCount - 1}`;
+}
+
+// 为单个超大 hunk 生成只含完整行的前缀片段与剩余省略标记；在 maxLines/maxChars 内放不下正文时返回 null。
+function createPartialHunk(hunk, maxLines, maxChars) {
+  const body = hunk.lines.slice(1);
+  if (body.length === 0 || maxLines <= 1 || maxChars <= 0) return null;
+  const maxBodyLines = Math.min(body.length, maxLines - 1);
+  const prefixOld = [0];
+  const prefixNew = [0];
+  let bodyChars = 0;
+  let bestAny = 0;
+  let bestSafe = 0;
+  for (let index = 0; index < maxBodyLines; index += 1) {
+    const line = body[index];
+    const oldIncrement = line.startsWith('-') || line.startsWith(' ') ? 1 : 0;
+    const newIncrement = line.startsWith('+') || line.startsWith(' ') ? 1 : 0;
+    prefixOld.push(prefixOld[index] + oldIncrement);
+    prefixNew.push(prefixNew[index] + newIncrement);
+    bodyChars += line.length + (index > 0 ? 1 : 0);
+    const approximateChars = hunk.lines[0].length + 1 + bodyChars;
+    if (approximateChars > maxChars - 24) break;
+    bestAny = index + 1;
+    const next = body[index + 1];
+    if (next === undefined || (line.startsWith(' ') && (next.startsWith('+') || next.startsWith('-')))) {
+      bestSafe = index + 1;
+    }
+  }
+  if (bestAny === 0) return null;
+  let count = bestSafe > 0 && bestSafe * 2 >= bestAny ? bestSafe : bestAny;
+  while (count > 0) {
+    const fragment = buildHunkText(hunk, body.slice(0, count));
+    const consumedNew = prefixNew[count];
+    const consumedOld = prefixOld[count];
+    const omittedNewStart = hunk.newStart + consumedNew;
+    const omittedNewCount = Math.max(hunk.newCount - consumedNew, 0);
+    const omittedOldStart = hunk.oldStart + consumedOld;
+    const omittedOldCount = Math.max(hunk.oldCount - consumedOld, 0);
+    const omittedLineCount = body.length - count;
+    const marker = `@@ -${omittedOldStart},${omittedOldCount} +${omittedNewStart},${omittedNewCount} @@ …[省略 hunk 其余 ${omittedLineCount} 行：${formatNewFileRange(omittedNewStart, omittedNewCount)}]`;
+    const cost = 2 + fragment.text.length + marker.length;
+    if (cost <= maxChars) {
+      return {
+        fragment,
+        marker,
+        cost,
+        omittedNewStart,
+        omittedNewCount,
+        omittedLineCount,
+      };
+    }
+    count -= 1;
+  }
+  return null;
 }
 
 // 解析 tracked.patch 的路径：优先使用 +++ b/，删除文件回退到 --- a/，最后解析 diff --git 行。
@@ -134,31 +239,43 @@ function extractPatchPath(sectionText) {
   return null;
 }
 
-// 按 diff --git 边界把整份 patch 拆分为单文件段落，保留原始 hunk 文本。
+// 按 diff --git 边界把整份 patch 拆分为单文件段落，分离文件头与完整 hunk 列表并保持正文空白。
 function parsePatchSections(patchText) {
   if (typeof patchText !== 'string' || patchText.length === 0) return [];
-  const sections = [];
-  const lines = patchText.split('\n');
+  const lines = (patchText.endsWith('\n') ? patchText.slice(0, -1) : patchText).split('\n');
+  const rawSections = [];
   let current = null;
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
-      if (current) sections.push(current);
-      current = [line];
-    } else if (current) {
-      current.push(line);
+      if (current) rawSections.push(current);
+      current = { headerLines: [], hunkTexts: [], hunkLines: null };
+    } else if (!current) {
+      continue;
+    } else if (line.startsWith('@@ ')) {
+      if (current.hunkLines) current.hunkTexts.push(current.hunkLines.join('\n'));
+      current.hunkLines = [line];
+    } else if (current.hunkLines) {
+      current.hunkLines.push(line);
+    } else {
+      current.headerLines.push(line);
     }
   }
-  if (current) sections.push(current);
+  if (current) {
+    if (current.hunkLines) current.hunkTexts.push(current.hunkLines.join('\n'));
+    rawSections.push(current);
+  }
   const parsed = [];
-  for (const sectionLines of sections) {
-    const text = sectionLines.join('\n');
-    const filePath = extractPatchPath(text);
+  for (const section of rawSections) {
+    const header = section.headerLines.join('\n').trim();
+    const pathText = [header, ...section.hunkTexts].join('\n');
+    const filePath = extractPatchPath(pathText);
     if (!filePath) continue;
     parsed.push({
       path: filePath,
-      hunkRanges: parseHunkRanges(text),
-      hunks: text.split(/\n(?=@@ )/).map((part) => part.trim()).filter(Boolean),
-      text,
+      header,
+      hunks: section.hunkTexts
+        .map((text) => createHunkSegment(text))
+        .filter(Boolean),
     });
   }
   return parsed;
@@ -191,7 +308,7 @@ async function readSnapshotEvidence(snapshotsDirectory, snapshotId) {
   return { snapshotDirectory, manifest, sections: parsePatchSections(patchText) };
 }
 
-// 合并所有快照的元数据，按仓库与路径去重构造候选 diff，并按优先级和字符预算裁剪。
+// 合并所有快照元数据并按路径去重构造候选 diff，在文件与字符预算内按完整 hunk 选择，必要时拆分超大 hunk。
 async function collectDiffs(snapshotResults, prompt, reply, omissions) {
   const candidates = [];
   const seen = new Set();
@@ -232,28 +349,73 @@ async function collectDiffs(snapshotResults, prompt, reply, omissions) {
       omissions.push(`其余 ${candidates.length - diffs.length} 个文件 diff 超出字符预算，未包含。`);
       break;
     }
-    const lines = candidate.text.split('\n');
+    if (candidate.header.length + 1 > remaining) {
+      omissions.push(`其余 ${candidates.length - diffs.length} 个文件 diff 超出字符预算，未包含。`);
+      break;
+    }
+
+    let charsLeft = remaining - candidate.header.length;
+    let linesLeft = MAX_HUNK_LINES;
     let truncated = false;
-    let text = lines.slice(0, MAX_HUNK_LINES).join('\n');
-    if (lines.length > MAX_HUNK_LINES) {
+    const parts = [];
+    const lineRanges = [];
+    const omittedRanges = [];
+    for (const hunk of candidate.hunks) {
+      const fullCost = 1 + hunk.text.length;
+      if (hunk.lineCount <= linesLeft && fullCost <= charsLeft) {
+        parts.push(hunk.text);
+        charsLeft -= fullCost;
+        linesLeft -= hunk.lineCount;
+        lineRanges.push(hunk.range);
+        continue;
+      }
       truncated = true;
-      text += '\n…[diff 已截断]';
-      omissions.push(`文件 ${displayPath} 的 diff 超过 ${MAX_HUNK_LINES} 行，已截断。`);
+      const lineFits = hunk.lineCount <= linesLeft;
+      const charFits = fullCost <= charsLeft;
+      const reasons = [];
+      if (!lineFits) reasons.push(`单文件 ${MAX_HUNK_LINES} 行预算`);
+      if (!charFits) reasons.push('总字符预算');
+      const reasonText = `超出${reasons.join('或')}`;
+      const oversized = hunk.lineCount > MAX_HUNK_LINES || hunk.text.length > MAX_DIFF_CHARS;
+      if (oversized) {
+        const partial = createPartialHunk(hunk, linesLeft, charsLeft);
+        if (partial) {
+          parts.push(partial.fragment.text);
+          parts.push(partial.marker);
+          charsLeft -= partial.cost;
+          linesLeft -= partial.fragment.lineCount;
+          lineRanges.push(partial.fragment.range);
+          omittedRanges.push({
+            start: partial.omittedNewStart,
+            count: partial.omittedNewCount,
+            reason: reasonText,
+          });
+          continue;
+        }
+      }
+      omittedRanges.push({ start: hunk.newStart, count: hunk.newCount, reason: reasonText });
+      const marker = `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@ …[省略 hunk：${formatNewFileRange(hunk.newStart, hunk.newCount)}（${Math.max(hunk.lineCount - 1, 0)} 行）]`;
+      if (1 + marker.length <= charsLeft) {
+        parts.push(marker);
+        charsLeft -= 1 + marker.length;
+      }
     }
-    if (text.length > remaining) {
-      truncated = true;
-      text = `${text.slice(0, remaining)}\n…[diff 已截断]`;
-      omissions.push(`文件 ${displayPath} 的 diff 超出总字符预算，已截断。`);
+    if (omittedRanges.length > 0) {
+      const detail = omittedRanges
+        .map((item) => `${formatNewFileRange(item.start, item.count)}（${item.reason}）`)
+        .join('、');
+      omissions.push(`文件 ${displayPath} 的 diff 已按 hunk 裁剪：省略 ${detail}。`);
     }
-    usedChars += text.length;
+    const content = [candidate.header, ...parts].join('\n');
+    usedChars += content.length;
     diffs.push({
       path: candidate.path,
       repository: candidate.repository,
       repositoryName: candidate.repositoryName,
-      content: text,
-      hunks: text.split(/\n(?=@@ )/).map((part) => part.trim()).filter(Boolean),
+      content,
+      hunks: parts,
       truncated,
-      lineRanges: candidate.hunkRanges,
+      lineRanges,
     });
   }
   return diffs;
