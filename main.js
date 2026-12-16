@@ -5,6 +5,22 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const path = require('node:path');
+const { registerHookOnboardingIpc } = require('./hook-onboarding');
+const { listSpaceChangeRecords, readCapturedChangeCode } = require('./capture-reader');
+const { listRecordConfirmations, confirmRecord } = require('./record-confirmations');
+const { listRecordViews, markRecordViewed } = require('./record-views');
+const { getRepositoryDiffOverview, readRepositoryDiffFile } = require('./project-diff');
+const {
+  getInferenceState,
+  generateInferenceState,
+  cancelInferenceState,
+} = require('./inference/service');
+const {
+  INFERENCE_DEFAULTS,
+  getInferenceConfig,
+  getPublicInferenceConfig,
+  saveInferenceConfig,
+} = require('./inference/provider');
 
 app.setName('WhyWeave');
 
@@ -217,6 +233,7 @@ async function createProjectSpace(payload) {
       space: {
         ...metadata,
         directory: spaceDirectory,
+        directoryName: validatedName.name,
         metadataPath,
       },
     };
@@ -230,8 +247,575 @@ async function createProjectSpace(payload) {
   }
 }
 
+async function readSpaceMetadata(spaceDirectory) {
+  const metadataPath = path.join(spaceDirectory, SPACE_METADATA_FILE);
+  const raw = await fsPromises.readFile(metadataPath, 'utf8');
+  const metadata = JSON.parse(raw);
+  if (
+    metadata?.version !== 1
+    || typeof metadata.name !== 'string'
+    || typeof metadata.createdAt !== 'string'
+    || !Array.isArray(metadata.repositories)
+  ) {
+    throw new Error('项目空间元数据格式无效。');
+  }
+  return { ...metadata, directory: spaceDirectory, metadataPath };
+}
+
+// 扫描 spaces 目录，返回可读取的项目空间，按创建时间倒序排列；坏数据目录跳过不影响整体。
+async function listProjectSpaces() {
+  const spacesDirectory = getSpacesDirectory();
+  let entries;
+  try {
+    entries = await fsPromises.readdir(spacesDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: true, spaces: [] };
+    return { ok: false, spaces: [], message: `无法读取项目空间目录：${error.message}` };
+  }
+
+  const spaces = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      const space = await readSpaceMetadata(path.join(spacesDirectory, entry.name));
+      spaces.push({ ...space, directoryName: entry.name });
+    } catch {
+      // 单个空间损坏或缺少 space.json 时跳过，避免影响整体列表。
+    }
+  }
+
+  spaces.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return { ok: true, spaces };
+}
+
+// 目录名必须是单段名称且不含路径分隔符，防止操作穿越到 spaces 目录之外。
+function isSafeSpaceDirectoryName(directoryName) {
+  return typeof directoryName === 'string'
+    && directoryName.length > 0
+    && directoryName !== '.'
+    && directoryName !== '..'
+    && !/[\\/]/u.test(directoryName);
+}
+
+// 打开指定目录名对应的项目空间；路径校验由 isSafeSpaceDirectoryName 完成。
+async function openProjectSpace(directoryName) {
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+
+  try {
+    const space = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+    return { ok: true, space: { ...space, directoryName } };
+  } catch (error) {
+    return { ok: false, message: `无法打开项目空间：${error.message}` };
+  }
+}
+
+const READER_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const READER_IGNORED_DIRECTORIES = new Set(['.git']);
+
+// 解析空间内指定仓库的相对路径，并用 realpath 阻止路径穿越和符号链接逃逸。
+async function resolveReaderTarget(spaceDirectoryName, repositoryIndex, relativePath) {
+  if (!isSafeSpaceDirectoryName(spaceDirectoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) {
+    return { ok: false, message: '代码仓库无效。' };
+  }
+  if (typeof relativePath !== 'string' || relativePath.includes('\0')) {
+    return { ok: false, message: '文件路径无效。' };
+  }
+
+  let metadata;
+  try {
+    metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), spaceDirectoryName));
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+
+  const repository = metadata.repositories[repositoryIndex];
+  if (!repository || typeof repository.path !== 'string') {
+    return { ok: false, message: '代码仓库无效。' };
+  }
+
+  const rootPath = path.resolve(repository.path);
+  const targetPath = path.resolve(rootPath, relativePath);
+  if (targetPath !== rootPath && !targetPath.startsWith(`${rootPath}${path.sep}`)) {
+    return { ok: false, message: '路径不在代码仓库范围内。' };
+  }
+
+  try {
+    const realRoot = await fsPromises.realpath(rootPath);
+    const realTarget = await fsPromises.realpath(targetPath);
+    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) {
+      return { ok: false, message: '路径不在代码仓库范围内。' };
+    }
+    return {
+      ok: true,
+      rootPath: realRoot,
+      targetPath: realTarget,
+      relativePath: path.relative(realRoot, realTarget).split(path.sep).join('/'),
+    };
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: false, message: '文件或目录不存在。' };
+    return { ok: false, message: `无法访问文件：${error.message}` };
+  }
+}
+
+// 解析 git status --porcelain=v1 -z 输出，把 XY 状态归类供文件树着色。
+function parseGitStatusOutput(output) {
+  const statuses = new Map();
+  const tokens = String(output || '').split('\0');
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.length < 4) continue;
+    const code = token.slice(0, 2);
+    const filePath = token.slice(3);
+    if (code.includes('R') || code.includes('C')) index += 1;
+    if (!filePath) continue;
+    statuses.set(filePath, classifyGitStatusCode(code));
+  }
+  return statuses;
+}
+
+const GIT_CONFLICT_STATUS_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+// 把双字符 Git 状态码映射为稳定分类：冲突、未跟踪、重命名、删除、新增或修改。
+function classifyGitStatusCode(code) {
+  if (GIT_CONFLICT_STATUS_CODES.has(code)) return 'conflict';
+  if (code === '??') return 'untracked';
+  if (code.includes('R') || code.includes('C')) return 'renamed';
+  if (code.includes('D')) return 'deleted';
+  if (code.includes('A')) return 'added';
+  if (code.includes('M') || code.includes('T')) return 'modified';
+  return 'modified';
+}
+
+const GIT_STATUS_PRIORITY = ['conflict', 'deleted', 'modified', 'added', 'renamed', 'untracked'];
+
+// 合并同一目录下多个文件的状态，按冲突、删除、修改、新增、重命名、未跟踪的优先级保留最显著状态。
+function mergeGitStatuses(current, next) {
+  if (!current) return next || null;
+  if (!next) return current;
+  return GIT_STATUS_PRIORITY.indexOf(current) <= GIT_STATUS_PRIORITY.indexOf(next)
+    ? current
+    : next;
+}
+
+// 根据所有变更文件路径生成各级祖先目录的状态映射，供目录名着色。
+function buildDirectoryGitStatusMap(statuses) {
+  const directoryStatuses = new Map();
+  for (const [filePath, status] of statuses) {
+    const segments = filePath.split('/');
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      const directoryPath = segments.slice(0, depth).join('/');
+      directoryStatuses.set(
+        directoryPath,
+        mergeGitStatuses(directoryStatuses.get(directoryPath), status),
+      );
+    }
+  }
+  return directoryStatuses;
+}
+
+// 读取仓库工作区的 Git 状态映射，Git 不可用或非仓库时返回空映射以免影响文件浏览。
+async function readRepositoryGitStatus(rootPath) {
+  try {
+    const { stdout } = await execFileAsync('git', [
+      '-C',
+      rootPath,
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--untracked-files=all',
+    ], {
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseGitStatusOutput(stdout);
+  } catch {
+    return new Map();
+  }
+}
+
+// 列出仓库内某个目录的直接子项，目录优先并按名称排序；隐藏 .git，并为文件附带 Git 状态分类。
+async function listReaderDirectory(payload) {
+  const resolved = await resolveReaderTarget(
+    payload?.spaceDirectoryName,
+    payload?.repositoryIndex,
+    payload?.relativePath ?? '',
+  );
+  if (!resolved.ok) return resolved;
+
+  try {
+    const stat = await fsPromises.stat(resolved.targetPath);
+    if (!stat.isDirectory()) return { ok: false, message: '该路径不是目录。' };
+
+    const entries = await fsPromises.readdir(resolved.targetPath, { withFileTypes: true });
+    const statuses = await readRepositoryGitStatus(resolved.rootPath);
+    const directoryStatuses = buildDirectoryGitStatusMap(statuses);
+    const items = [];
+    for (const entry of entries) {
+      if (entry.isDirectory() && READER_IGNORED_DIRECTORIES.has(entry.name)) continue;
+      let type = entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : null;
+      if (entry.isSymbolicLink()) {
+        try {
+          const linkStat = await fsPromises.stat(path.join(resolved.targetPath, entry.name));
+          type = linkStat.isDirectory() ? 'directory' : linkStat.isFile() ? 'file' : null;
+        } catch {
+          type = null;
+        }
+      }
+      if (!type) continue;
+      const relativePath = resolved.relativePath ? `${resolved.relativePath}/${entry.name}` : entry.name;
+      items.push({
+        name: entry.name,
+        path: relativePath,
+        type,
+        gitStatus: type === 'file'
+          ? (statuses.get(relativePath) || null)
+          : (directoryStatuses.get(relativePath) || null),
+      });
+    }
+
+    items.sort((left, right) => {
+      if (left.type !== right.type) return left.type === 'directory' ? -1 : 1;
+      return left.name.localeCompare(right.name, 'zh-CN');
+    });
+    return { ok: true, entries: items, relativePath: resolved.relativePath };
+  } catch (error) {
+    return { ok: false, message: `无法读取目录：${error.message}` };
+  }
+}
+
+// 读取仓库内的文本文件供只读查看；拒绝目录、二进制和超过上限的文件。
+async function readReaderFile(payload) {
+  const resolved = await resolveReaderTarget(
+    payload?.spaceDirectoryName,
+    payload?.repositoryIndex,
+    payload?.relativePath,
+  );
+  if (!resolved.ok) return resolved;
+  if (!resolved.relativePath) return { ok: false, message: '请选择一个文件。' };
+
+  try {
+    const stat = await fsPromises.stat(resolved.targetPath);
+    if (!stat.isFile()) return { ok: false, message: '该路径不是文件。' };
+    if (stat.size > READER_MAX_FILE_BYTES) {
+      return { ok: false, message: '文件过大，暂不支持在阅读器中打开。' };
+    }
+
+    const buffer = await fsPromises.readFile(resolved.targetPath);
+    if (buffer.includes(0)) {
+      return { ok: false, message: '二进制文件无法在阅读器中打开。' };
+    }
+    return {
+      ok: true,
+      content: buffer.toString('utf8'),
+      size: stat.size,
+      relativePath: resolved.relativePath,
+    };
+  } catch (error) {
+    return { ok: false, message: `无法读取文件：${error.message}` };
+  }
+}
+
+// 移除项目空间：先弹出原生确认框，确认后删除 spaces 下的空间目录；不触碰其中的代码仓库。
+async function removeProjectSpace(event, directoryName, name) {
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+
+  const spaceDirectory = path.join(getSpacesDirectory(), directoryName);
+  try {
+    const metadata = await fsPromises.lstat(spaceDirectory);
+    if (!metadata.isDirectory()) {
+      return { ok: false, message: '项目空间不存在或已被移除。' };
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: false, message: '项目空间不存在或已被移除。' };
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+
+  const displayName = typeof name === 'string' && name.trim() ? name.trim() : directoryName;
+  const options = {
+    type: 'warning',
+    title: '移除项目空间',
+    message: `移除项目空间“${displayName}”？`,
+    detail: '只会删除 WhyWeave 在本机保存的空间信息，不会删除代码仓库中的任何文件。',
+    buttons: ['移除', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+  };
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const { response } = window
+    ? await dialog.showMessageBox(window, options)
+    : await dialog.showMessageBox(options);
+  if (response !== 0) return { ok: false, canceled: true };
+
+  try {
+    await fsPromises.rm(spaceDirectory, { recursive: true, force: false });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: `无法移除项目空间：${error.message}` };
+  }
+}
+
+// 给记录附加本机确认与查看状态；未捕获作者说明的记录始终保持未确认。
+function attachRecordStates(records, confirmations, views) {
+  return records.map((record) => {
+    const confirmation = record.status === 'author' ? confirmations.get(record.id) : null;
+    const view = views.get(record.id) || null;
+    return {
+      ...record,
+      confirmed: Boolean(confirmation),
+      confirmedAt: confirmation?.confirmed_at || null,
+      viewed: Boolean(view),
+      viewedAt: view?.viewed_at || null,
+    };
+  });
+}
+
+// 读取指定项目空间在 Hook 采集目录中的编码记录，只返回与空间仓库匹配的事件，并附加确认与查看状态。
+async function listSpaceChanges(directoryName) {
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  let space;
+  try {
+    space = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+  const captureDirectory = path.join(app.getPath('userData'), 'capture', 'v1');
+  try {
+    const listing = await listSpaceChangeRecords(captureDirectory, space);
+    if (!listing?.ok) return listing;
+    const [confirmations, views] = await Promise.all([
+      listRecordConfirmations(app.getPath('userData')),
+      listRecordViews(app.getPath('userData')),
+    ]);
+    return {
+      ...listing,
+      records: attachRecordStates(listing.records || [], confirmations, views),
+    };
+  } catch (error) {
+    return { ok: false, message: `读取编码记录时发生错误：${error.message}` };
+  }
+}
+
+// 确认指定记录的作者说明：校验记录属于当前空间且存在作者说明后写入本机确认状态。
+async function confirmSpaceChangeNote(directoryName, recordId) {
+  const resolved = await resolveInferenceSpace(directoryName);
+  if (!resolved.ok) return resolved;
+  try {
+    const listing = await listSpaceChangeRecords(resolved.captureV1Directory, resolved.space);
+    if (!listing?.ok) return { ok: false, message: listing?.message || '无法读取编码记录。' };
+    const record = (listing.records || []).find((item) => item.id === recordId);
+    if (!record) return { ok: false, message: '在当前项目空间中没有找到这条记录。' };
+    if (record.status !== 'author') {
+      return { ok: false, message: '这条记录没有作者自述，无法确认说明。' };
+    }
+    const result = await confirmRecord(app.getPath('userData'), record.id);
+    if (!result.ok) return result;
+    const confirmedAt = result.confirmation.confirmed_at;
+    return {
+      ok: true,
+      confirmedAt,
+      record: { ...record, confirmed: true, confirmedAt },
+    };
+  } catch (error) {
+    return { ok: false, message: `确认说明时发生错误：${error.message}` };
+  }
+}
+
+// 标记指定记录为已查看：校验记录属于当前空间后写入本机查看状态。
+async function markSpaceChangeViewed(directoryName, recordId) {
+  const resolved = await resolveInferenceSpace(directoryName);
+  if (!resolved.ok) return resolved;
+  try {
+    const listing = await listSpaceChangeRecords(resolved.captureV1Directory, resolved.space);
+    if (!listing?.ok) return { ok: false, message: listing?.message || '无法读取编码记录。' };
+    const record = (listing.records || []).find((item) => item.id === recordId);
+    if (!record) return { ok: false, message: '在当前项目空间中没有找到这条记录。' };
+    const result = await markRecordViewed(app.getPath('userData'), record.id);
+    if (!result.ok) return result;
+    return { ok: true, recordId: record.id, viewedAt: result.view.viewed_at };
+  } catch (error) {
+    return { ok: false, message: `标记已查看时发生错误：${error.message}` };
+  }
+}
+
+// 读取编码记录关联快照中的变更代码；限制路径长度、快照数量与行号，避免无效请求。
+async function readChangeCode(request) {
+  const filePath = typeof request?.path === 'string' ? request.path.trim() : '';
+  if (!filePath || filePath.length > 1024) {
+    return { ok: false, message: '代码路径无效。' };
+  }
+  const snapshotRefs = Array.isArray(request?.snapshotRefs)
+    ? request.snapshotRefs.slice(0, 10)
+    : [];
+  const repositoryRoots = Array.isArray(request?.repositoryRoots)
+    ? request.repositoryRoots.filter((root) => typeof root === 'string')
+    : [];
+  const lineStart = Number.isInteger(request?.lineStart) && request.lineStart > 0
+    ? request.lineStart
+    : null;
+  const lineEnd = Number.isInteger(request?.lineEnd) && request.lineEnd > 0
+    ? request.lineEnd
+    : null;
+  const captureDirectory = path.join(app.getPath('userData'), 'capture', 'v1');
+  try {
+    return await readCapturedChangeCode(
+      captureDirectory,
+      snapshotRefs,
+      filePath,
+      lineStart,
+      lineEnd,
+      repositoryRoots,
+    );
+  } catch (error) {
+    return { ok: false, message: `读取变更代码时发生错误：${error.message}` };
+  }
+}
+
+// 解析推断请求对应的项目空间与采集目录；目录名非法或空间元数据不可读时返回错误。
+async function resolveInferenceSpace(directoryName) {
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  try {
+    const space = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+    return {
+      ok: true,
+      space,
+      captureV1Directory: path.join(app.getPath('userData'), 'capture', 'v1'),
+    };
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+}
+
+// 解析项目空间内指定仓库的路径，供项目级分支差异接口使用。
+async function resolveProjectDiffRepository(directoryName, repositoryIndex) {
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) {
+    return { ok: false, message: '代码仓库无效。' };
+  }
+  let space;
+  try {
+    space = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+  const repository = space.repositories[repositoryIndex];
+  if (!repository || typeof repository.path !== 'string' || !repository.path.trim()) {
+    return { ok: false, message: '代码仓库无效。' };
+  }
+  return { ok: true, repositoryPath: repository.path };
+}
+
+// 获取项目空间仓库当前分支与目标本地分支的差异文件列表。
+async function getSpaceProjectDiff(payload) {
+  const resolved = await resolveProjectDiffRepository(
+    payload?.spaceDirectoryName,
+    payload?.repositoryIndex,
+  );
+  if (!resolved.ok) return resolved;
+  try {
+    return await getRepositoryDiffOverview(resolved.repositoryPath, payload?.targetBranch ?? null);
+  } catch (error) {
+    return { ok: false, message: `读取分支差异时发生错误：${error.message}` };
+  }
+}
+
+// 读取差异文件的当前分支与目标分支内容，供左右对比展示。
+async function getSpaceProjectDiffFile(payload) {
+  const resolved = await resolveProjectDiffRepository(
+    payload?.spaceDirectoryName,
+    payload?.repositoryIndex,
+  );
+  if (!resolved.ok) return resolved;
+  try {
+    return await readRepositoryDiffFile(
+      resolved.repositoryPath,
+      payload?.targetBranch,
+      payload?.filePath,
+    );
+  } catch (error) {
+    return { ok: false, message: `读取文件差异时发生错误：${error.message}` };
+  }
+}
+
+function notifyInferenceUpdate(update) {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('inferences:updated', update);
+  }
+}
+
+ipcMain.handle('inferences:get', async (_event, payload) => {
+  const resolved = await resolveInferenceSpace(payload?.directoryName);
+  if (!resolved.ok) return resolved;
+  return getInferenceState({
+    captureV1Directory: resolved.captureV1Directory,
+    space: resolved.space,
+    recordId: payload?.recordId,
+    userDataDirectory: app.getPath('userData'),
+  });
+});
+
+ipcMain.handle('inferences:generate', async (_event, payload) => {
+  const resolved = await resolveInferenceSpace(payload?.directoryName);
+  if (!resolved.ok) return resolved;
+  return generateInferenceState({
+    captureV1Directory: resolved.captureV1Directory,
+    space: resolved.space,
+    recordId: payload?.recordId,
+    userDataDirectory: app.getPath('userData'),
+    force: payload?.force === true,
+    notify: notifyInferenceUpdate,
+  });
+});
+
+ipcMain.handle('inferences:cancel', (_event, payload) => (
+  cancelInferenceState(payload?.recordId)
+));
+
+ipcMain.handle('inferences:config:get', async () => {
+  const config = await getInferenceConfig(app.getPath('userData'));
+  return {
+    ok: true,
+    config: getPublicInferenceConfig(config),
+    defaults: INFERENCE_DEFAULTS,
+  };
+});
+
+ipcMain.handle('inferences:config:save', async (_event, payload) => (
+  saveInferenceConfig(app.getPath('userData'), payload || {})
+));
+
 ipcMain.handle('spaces:pick-repository', pickGitRepository);
 ipcMain.handle('spaces:create', (_event, payload) => createProjectSpace(payload));
+ipcMain.handle('spaces:list', () => listProjectSpaces());
+ipcMain.handle('spaces:open', (_event, directoryName) => openProjectSpace(directoryName));
+ipcMain.handle('spaces:remove', (event, payload) => (
+  removeProjectSpace(event, payload?.directoryName, payload?.name)
+));
+ipcMain.handle('reader:list-directory', (_event, payload) => listReaderDirectory(payload));
+ipcMain.handle('reader:read-file', (_event, payload) => readReaderFile(payload));
+ipcMain.handle('changes:list', (_event, directoryName) => listSpaceChanges(directoryName));
+ipcMain.handle('changes:code', (_event, request) => readChangeCode(request));
+ipcMain.handle('changes:confirm-note', (_event, payload) => (
+  confirmSpaceChangeNote(payload?.directoryName, payload?.recordId)
+));
+ipcMain.handle('changes:mark-viewed', (_event, payload) => (
+  markSpaceChangeViewed(payload?.directoryName, payload?.recordId)
+));
+ipcMain.handle('project-diff:overview', (_event, payload) => getSpaceProjectDiff(payload));
+ipcMain.handle('project-diff:file', (_event, payload) => getSpaceProjectDiffFile(payload));
 
 const WINDOW_STATE_VERSION = 1;
 const DEFAULT_WINDOW_SIZE = { width: 1280, height: 820 };
@@ -249,7 +833,18 @@ function installApplicationMenu() {
       submenu: [
         { role: 'about', label: 'About WhyWeave' },
         { type: 'separator' },
-        { label: '设置' },
+        {
+          label: '设置',
+          submenu: [
+            {
+              label: '配置 AI 编码工具 Hook…',
+              click: () => {
+                const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+                target?.webContents.send('hooks:open-settings');
+              },
+            },
+          ],
+        },
         { type: 'separator' },
         { role: 'services', submenu: [] },
         { type: 'separator' },
@@ -483,6 +1078,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  registerHookOnboardingIpc();
   installApplicationMenu();
   createWindow();
 

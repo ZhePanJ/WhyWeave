@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 
 import path from 'node:path';
+import { getClientAdapter, isClientId, listClientIds } from './clients';
+import { writeDiagnostic } from './diagnostics';
+import type { DiagnosticInput } from './diagnostics';
 import { installHooks, uninstallHooks } from './install';
-import { captureEvent, readHookInput, safeInputError, writeDiagnostic } from './store';
+import { captureEvent, readHookInput, safeInputError } from './store';
 import type { Client } from './types';
 
 interface Arguments {
@@ -14,9 +17,10 @@ interface Arguments {
   configPath: string | null;
 }
 
+// 校验客户端标识；仅接受注册表中存在的客户端，输入为命令行参数值。
 function parseClient(value: string): Client {
-  if (value === 'codex' || value === 'qoder') return value;
-  throw new Error('client_must_be_codex_or_qoder');
+  if (isClientId(value)) return value;
+  throw new Error(`client_must_be_${listClientIds().join('_or_')}`);
 }
 
 function parseArguments(argv: string[]): Arguments {
@@ -71,40 +75,52 @@ function parseArguments(argv: string[]): Arguments {
 }
 
 function printHelp(): void {
+  const clientIds = listClientIds();
+  const clientNames = clientIds.map((client) => getClientAdapter(client).displayName).join(' or ');
   process.stdout.write([
     'WhyWeave Hook v0.1',
     '',
-    'Collect a Codex or Qoder hook event from stdin into a local capture directory.',
+    `Collect a ${clientNames} hook event from stdin into a local capture directory.`,
     '',
     'Run:',
-    '  whyweave-hook --client codex --capture-dir <directory>',
-    '  whyweave-hook --client qoder --capture-dir <directory>',
+    ...clientIds.map((client) => `  whyweave-hook --client ${client} --capture-dir <directory>`),
     '',
     'Install project hooks:',
-    '  whyweave-hook install --client codex --hook-path <absolute-path> --capture-dir <directory>',
-    '  whyweave-hook install --client qoder --hook-path <absolute-path> --capture-dir <directory>',
+    ...clientIds.map((client) => `  whyweave-hook install --client ${client} --capture-dir <directory>`),
     '',
     'Remove WhyWeave-managed hooks:',
-    '  whyweave-hook uninstall --client codex',
-    '  whyweave-hook uninstall --client qoder',
+    ...clientIds.map((client) => `  whyweave-hook uninstall --client ${client}`),
     '',
-    'Optional install flags: --project-dir <directory>, --config-path <path>',
+    'Optional install flags: --project-dir <directory>, --config-path <path>,',
+    '  --hook-path <path> (overrides the executable path registered in the client;',
+    '  defaults to this whyweave-hook binary)',
   ].join('\n') + '\n');
 }
 
+// 按客户端协议输出空操作响应；输入为已解析的客户端标识，未识别客户端时保持无输出。
 function respondNoop(client: Client | null): void {
-  // Codex expects JSON on Stop; Qoder command hooks use stdout only for output data.
-  if (client === 'codex') process.stdout.write('{}\n');
+  if (!client || !isClientId(client)) return;
+  const response = getClientAdapter(client).getNoopResponse();
+  if (response) process.stdout.write(response);
 }
 
+// 从命令行参数中提取可识别的客户端标识，用于参数解析失败时仍按协议返回空操作响应。
 function clientHint(argv: string[]): Client | null {
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     const value = argument.startsWith('--client=') ? argument.slice('--client='.length)
       : argument === '--client' ? argv[index + 1] : null;
-    if (value === 'codex' || value === 'qoder') return value;
+    if (value && isClientId(value)) return value;
   }
   return null;
+}
+
+// pkg binaries report the snapshot path in argv[1], so packaged builds must use
+// execPath; plain `node dist/cli.js` runs need argv[1] because execPath is node.
+function detectHookPath(): string {
+  const isPackaged = (process as NodeJS.Process & { pkg?: unknown }).pkg !== undefined;
+  const executable = isPackaged ? process.execPath : process.argv[1] ?? process.execPath;
+  return path.resolve(executable);
 }
 
 async function runInstall(args: Arguments): Promise<void> {
@@ -113,7 +129,7 @@ async function runInstall(args: Arguments): Promise<void> {
     args.client,
     args.projectDirectory,
     args.configPath ?? undefined,
-    args.hookPath ?? '',
+    args.hookPath ?? detectHookPath(),
     args.captureDirectory ?? '',
   );
   const action = result.changed ? 'Installed or updated' : 'Already installed';
@@ -127,30 +143,70 @@ async function runUninstall(args: Arguments): Promise<void> {
   process.stdout.write(`${result.changed ? 'Removed' : 'No WhyWeave-managed hooks found'} in ${result.configPath}\n`);
 }
 
+async function writeDiagnosticSafely(
+  captureDirectory: string,
+  client: Client,
+  input: Omit<DiagnosticInput, 'client'>,
+): Promise<string> {
+  try {
+    return await writeDiagnostic(captureDirectory, { ...input, client });
+  } catch {
+    // The capture path may be the failing resource. Keep the fallback message free of input data.
+    return 'unavailable';
+  }
+}
+
 async function runHook(args: Arguments): Promise<void> {
   if (!args.client || !args.captureDirectory) {
     process.stderr.write('whyweave-hook: missing client or capture directory\n');
     respondNoop(args.client);
     return;
   }
+  const client = args.client;
+  const captureDirectory = args.captureDirectory;
+
+  let rawInput: unknown;
+  try {
+    rawInput = await readHookInput();
+  } catch (error) {
+    const code = safeInputError(error);
+    const diagnostic = await writeDiagnosticSafely(captureDirectory, client, {
+      severity: 'error',
+      stage: 'read_input',
+      errorCode: code.toUpperCase(),
+      message: 'Hook input from stdin could not be read.',
+      hookEvent: null,
+      sessionId: null,
+      eventId: null,
+      snapshotId: null,
+      retryable: false,
+    });
+    process.stderr.write(`whyweave-hook: event capture failed (${code}; diagnostic ${diagnostic})\n`);
+    respondNoop(client);
+    return;
+  }
 
   try {
-    const rawInput = await readHookInput();
-    const result = await captureEvent(args.client, rawInput, args.captureDirectory);
+    const result = await captureEvent(client, rawInput, captureDirectory);
     if (result.duplicate) {
       process.stderr.write('whyweave-hook: duplicate event ignored\n');
     }
   } catch (error) {
     const code = safeInputError(error);
-    let diagnostic = 'unavailable';
-    try {
-      diagnostic = await writeDiagnostic(args.captureDirectory, args.client, 'capture', code);
-    } catch {
-      // The capture path may be the failing resource. Keep the fallback message free of input data.
-    }
+    const diagnostic = await writeDiagnosticSafely(captureDirectory, client, {
+      severity: 'error',
+      stage: code === 'input_not_object' ? 'parse_event' : 'write_event',
+      errorCode: code.toUpperCase(),
+      message: 'Hook event could not be captured.',
+      hookEvent: null,
+      sessionId: null,
+      eventId: null,
+      snapshotId: null,
+      retryable: code === 'idempotency_lock_timeout',
+    });
     process.stderr.write(`whyweave-hook: event capture failed (${code}; diagnostic ${diagnostic})\n`);
   }
-  respondNoop(args.client);
+  respondNoop(client);
 }
 
 async function main(): Promise<void> {
@@ -172,8 +228,8 @@ async function main(): Promise<void> {
   }
   if (args.command === 'install' || args.command === 'uninstall') {
     try {
-      if (args.command === 'install' && (!args.hookPath || !args.captureDirectory)) {
-        throw new Error('install_requires_hook_path_and_capture_dir');
+      if (args.command === 'install' && !args.captureDirectory) {
+        throw new Error('install_requires_capture_dir');
       }
       await (args.command === 'install' ? runInstall(args) : runUninstall(args));
     } catch (error) {

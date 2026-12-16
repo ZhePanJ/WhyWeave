@@ -1,10 +1,8 @@
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Client, KnownHookEvent } from './types';
-
-const MANAGED_MARKER = '--whyweave-managed-by=whyweave-hook-v1';
-const EVENTS: KnownHookEvent[] = ['SessionStart', 'UserPromptSubmit', 'Stop'];
+import { getClientAdapter } from './clients';
+import type { Client } from './types';
 
 type JsonObject = Record<string, unknown>;
 
@@ -12,37 +10,8 @@ function isObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function shellQuote(value: string): string {
-  if (process.platform === 'win32') {
-    return `"${value.replaceAll('"', '\\"')}"`;
-  }
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function commandArguments(client: Client, captureDirectory: string): string[] {
-  return ['--client', client, '--capture-dir', captureDirectory, MANAGED_MARKER];
-}
-
-function createManagedEntry(client: Client, hookPath: string, captureDirectory: string): JsonObject {
-  const args = commandArguments(client, captureDirectory);
-  if (client === 'codex') {
-    const command = [hookPath, ...args].map(shellQuote).join(' ');
-    return { type: 'command', command, timeout: 60 };
-  }
-  return {
-    type: 'command',
-    command: hookPath,
-    args,
-    timeout: 60,
-  };
-}
-
-function isManagedEntry(client: Client, value: unknown): boolean {
-  if (!isObject(value) || value.type !== 'command') return false;
-  if (client === 'codex') return typeof value.command === 'string' && value.command.includes(MANAGED_MARKER);
-  return Array.isArray(value.args) && value.args.includes(MANAGED_MARKER);
-}
-
+// 在单个事件的 hook 分组中替换或删除受管条目，输入为分组数组、客户端、新条目和是否卸载，
+// 返回更新后的分组数组以及是否发生变更，并保留非受管条目。
 function installIntoGroups(
   groups: unknown[],
   client: Client,
@@ -53,6 +22,7 @@ function installIntoGroups(
   let found = false;
   let replacementWritten = false;
   const nextGroups: unknown[] = [];
+  const adapter = getClientAdapter(client);
 
   for (const groupValue of groups) {
     if (!isObject(groupValue) || !Array.isArray(groupValue.hooks)) {
@@ -61,7 +31,7 @@ function installIntoGroups(
     }
     const nextHooks: unknown[] = [];
     for (const hookValue of groupValue.hooks) {
-      if (!isManagedEntry(client, hookValue)) {
+      if (!adapter.isManagedHookEntry(hookValue)) {
         nextHooks.push(hookValue);
         continue;
       }
@@ -85,12 +55,11 @@ function installIntoGroups(
 }
 
 function defaultConfigPath(client: Client, projectDirectory: string): string {
-  const relative = client === 'codex'
-    ? path.join('.codex', 'hooks.json')
-    : path.join('.qoder', 'settings.local.json');
-  return path.join(projectDirectory, relative);
+  return getClientAdapter(client).defaultConfigPath(projectDirectory);
 }
 
+// 读取现有配置文件并校验根对象，输入为配置路径，
+// 返回解析后的配置对象与文件权限；文件不存在时返回空配置与 0600 权限。
 async function readConfig(configPath: string): Promise<{ config: JsonObject; mode: number }> {
   try {
     const [contents, metadata] = await Promise.all([readFile(configPath, 'utf8'), stat(configPath)]);
@@ -120,6 +89,8 @@ async function writeConfigAtomic(configPath: string, config: JsonObject, mode: n
   }
 }
 
+// 读取并原子更新指定客户端的 Hook 配置，输入为客户端、项目目录、可选配置路径、安装/卸载动作，
+// 以及安装时的 Hook 可执行路径与采集目录，返回实际配置路径以及是否发生修改。
 async function updateConfig(
   client: Client,
   projectDirectory: string,
@@ -128,6 +99,7 @@ async function updateConfig(
   hookPath?: string,
   captureDirectory?: string,
 ): Promise<{ configPath: string; changed: boolean }> {
+  const adapter = getClientAdapter(client);
   const configPath = configPathArgument
     ? path.resolve(projectDirectory, configPathArgument)
     : defaultConfigPath(client, projectDirectory);
@@ -136,11 +108,11 @@ async function updateConfig(
   if (hooksValue !== undefined && !isObject(hooksValue)) throw new Error('hooks_configuration_not_object');
   const hooks = isObject(hooksValue) ? { ...hooksValue } : {};
   const entry = operation === 'install'
-    ? createManagedEntry(client, hookPath!, captureDirectory!)
+    ? adapter.createHookEntry(hookPath!, captureDirectory!)
     : {};
   let changed = false;
 
-  for (const eventName of EVENTS) {
+  for (const eventName of adapter.configEvents) {
     const currentGroups = hooks[eventName];
     if (currentGroups !== undefined && !Array.isArray(currentGroups)) {
       throw new Error(`invalid_${eventName}_hook_groups`);

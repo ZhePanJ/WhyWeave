@@ -22,23 +22,35 @@
     "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
+      "hook-onboarding.js",
+      "capture-reader.js",
+      "project-diff.js",
+      "record-confirmations.js",
+      "record-views.js",
       "preload.js",
       "renderer.js",
       "index.html",
       "styles.css",
       "package.json",
+      "inference/**",
+      "node_modules/monaco-editor/min/**",
       "!hook/**"
     ],
     "extraResources": [
       {
         "from": "hook/release",
         "to": "whyweave-hook",
-        "filter": ["whyweave-hook*"]
+        "filter": [
+          "whyweave-hook*"
+        ]
       }
     ]
   },
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "monaco-editor": "^0.52.2"
   }
 }

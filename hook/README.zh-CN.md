@@ -4,6 +4,8 @@ English version: [README.md](README.md)
 
 这是一个独立的 TypeScript 命令行程序。Codex 或 Qoder 会将它作为短时进程启动，并通过标准输入传入一个 Hook 事件 JSON 对象。它不会启动 Electron、调用模型或判断任务边界。事件文件只保存在本机。
 
+需要接入其他 AI 编程工具？请查看 [Hook 扩展实现手册](../docs/hook-extension-guide.zh-CN.md)。
+
 ## 构建与运行
 
 ```sh
@@ -22,7 +24,7 @@ npm run hook:package
 
 ## 安装客户端 Hook
 
-请使用绝对路径指定可执行文件和本机收集目录。安装器会合并 Hook 配置，不会覆盖无关设置：
+请使用绝对路径指定本机收集目录。安装器默认注册当前运行的 `whyweave-hook` 可执行文件；仅在需要注册其他可执行文件时才传 `--hook-path <path>`。安装器会合并 Hook 配置，不会覆盖无关设置：
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -31,13 +33,11 @@ chmod +x "$HOME/.local/bin/whyweave-hook"
 
 "$HOME/.local/bin/whyweave-hook" install \
   --client codex \
-  --hook-path "$HOME/.local/bin/whyweave-hook" \
   --capture-dir "$HOME/Library/Application Support/WhyWeave/capture" \
   --project-dir "$PWD"
 
 "$HOME/.local/bin/whyweave-hook" install \
   --client qoder \
-  --hook-path "$HOME/.local/bin/whyweave-hook" \
   --capture-dir "$HOME/Library/Application Support/WhyWeave/capture" \
   --project-dir "$PWD"
 ```
@@ -46,9 +46,9 @@ Codex 配置写入 `.codex/hooks.json`；Qoder 默认写入仅供当前用户使
 
 ## 采集内容与限制
 
-`SessionStart` 和 `Stop` 会保存工作区相对 HEAD 的快照；`UserPromptSubmit` 会保存用户提交的 prompt。写入器只复制客户端事件中的允许字段，不保存完整转录、工具调用、环境变量或凭据。快照清单包含 SHA-256 哈希。`.git`、常见依赖和构建目录、可能包含密钥的文件、二进制文件、超过 2 MiB 的文件，以及单个快照中超过 10 MiB 的未跟踪内容都会被排除，并记录在清单中。Git 出错时仍会保存事件信封，并将快照标记为部分完成或失败。Git 检查会关闭可选索引写入、外部 diff 程序和文本转换过滤器。
+`SessionStart` 和 `Stop` 会按每个唯一 Git 仓库保存工作区相对 HEAD 的快照。Qoder 事件中的 `workspace_dirs`（来自 `--add-dir`）会逐目录解析，每个唯一仓库生成一份快照；声明了但不是 Git 仓库的目录会保留在 `workspace.directories`，产生 warning，并将事件标记为 `partial`。Codex 的 Hook 输入提供主目录 `cwd`；当包含 `transcript_path` 时，Codex 适配器只读取首行 `session_meta`（最多 1 MiB）中的 `runtime_workspace_roots`（例如来自 `--add-dir`），读取失败时回落到 `cwd`。完整转录的其余内容不会被读取或保存。`UserPromptSubmit` 会保存用户提交的 prompt。写入器只复制客户端事件中的允许字段，不保存完整转录、工具调用、环境变量或凭据。快照清单包含 SHA-256 哈希。`.git`、常见依赖和构建目录、可能包含密钥的文件、二进制文件、超过 2 MiB 的文件，以及单个快照中超过 10 MiB 的未跟踪内容都会被排除，并在清单中记录 `reason`（`secret_pattern`、`binary`、`size_limit`、`excluded_path` 或 `unreadable`）与 `bytes`。Git 出错时仍会保存事件信封，并将快照标记为部分完成或失败。Git 检查会关闭可选索引写入、外部 diff 程序和文本转换过滤器。
 
-每个事件单独保存为原子写入的 JSON 文件。重试通过内容生成的幂等键去重。诊断文件只记录通用错误码、阶段、客户端和时间戳。Codex 的标准输出收到 `{}`；Qoder 的标准输出为空。采集失败不会阻止客户端结束响应。
+每个事件单独保存为原子写入的 JSON 文件。重试通过内容生成的幂等键去重。诊断文件记录 `severity`、`stage`、`error_code`、`message`、客户端/事件来源、关联的事件与快照 ID 以及 `retryable`，不包含 prompt、回复或源码。Codex 的标准输出收到 `{}`；Qoder 的标准输出为空。采集失败不会阻止客户端结束响应。
 
 ## 与 Electron 打包的边界
 

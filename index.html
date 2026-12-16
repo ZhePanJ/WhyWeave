@@ -5,10 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self'; script-src 'self'"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data:; font-src 'self' data:"
     />
     <title></title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="node_modules/monaco-editor/min/vs/loader.js"></script>
     <script src="renderer.js" defer></script>
   </head>
   <body>
@@ -66,8 +67,248 @@
         </div>
       </section>
 
+      <section
+        class="all-spaces-view"
+        id="all-spaces"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="all-spaces-title"
+      >
+        <div class="all-spaces-page">
+          <header class="all-spaces-heading">
+            <div>
+              <h1 id="all-spaces-title">全部项目空间</h1>
+              <p>搜索空间名称或仓库，选择后在当前窗口中打开，或移除不再需要的空间。</p>
+            </div>
+            <button
+              class="modal-close"
+              id="close-all-spaces"
+              type="button"
+              aria-label="关闭全部项目空间"
+            >
+              ×
+            </button>
+          </header>
+
+          <input
+            class="space-search"
+            id="space-search"
+            type="search"
+            placeholder="搜索空间名称或仓库…"
+            aria-label="搜索空间名称或仓库"
+            autocomplete="off"
+            spellcheck="false"
+          />
+
+          <div class="all-spaces-body">
+            <div class="all-spaces-list" id="all-spaces-list"></div>
+            <p class="all-spaces-empty" id="all-spaces-empty" hidden>没有匹配的项目空间。</p>
+          </div>
+
+          <p class="all-spaces-status" id="all-spaces-status" role="status" hidden></p>
+
+          <footer class="all-spaces-footer">
+            <span id="all-spaces-count"></span>
+            <button class="all-spaces-close" id="close-all-spaces-footer" type="button">关闭</button>
+          </footer>
+        </div>
+      </section>
+
+      <section
+        class="hook-setup-view"
+        id="hook-setup"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hook-setup-title"
+      >
+        <div class="hook-setup-page">
+          <header class="hook-setup-heading">
+            <div>
+              <div class="hook-setup-kicker">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                AI 编码工具
+              </div>
+              <h1 id="hook-setup-title">连接你的 AI 编码工具</h1>
+              <p>安装 WhyWeave Hook 后，Qoder 和 Codex 的编码会话与代码变更会自动保存到本机。</p>
+            </div>
+            <button
+              class="modal-close"
+              id="close-hook-setup"
+              type="button"
+              aria-label="关闭 Hook 配置"
+            >
+              ×
+            </button>
+          </header>
+
+          <div class="hook-tool-list" id="hook-tool-list"></div>
+          <p class="hook-setup-empty" id="hook-setup-empty" hidden>
+            未检测到本机安装 Qoder 或 Codex。
+          </p>
+
+          <p class="hook-setup-note">
+            使用应用内置的 whyweave-hook 写入全局配置，安装一次即可对所有项目生效；不会上传代码或对话。
+          </p>
+          <p class="hook-setup-status" id="hook-setup-status" role="status" hidden></p>
+
+          <footer class="hook-setup-footer">
+            <button class="hook-setup-later" id="hook-setup-later" type="button">稍后</button>
+            <div class="hook-setup-actions">
+              <button
+                class="hook-setup-reinstall"
+                id="hook-setup-reinstall"
+                type="button"
+                hidden
+              >
+                重新安装配置
+              </button>
+              <button class="hook-setup-install" id="hook-setup-install" type="button" disabled>
+                安装所选 Hook
+              </button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <section
+        class="hook-setup-view llm-settings-view"
+        id="llm-settings"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="llm-settings-title"
+      >
+        <div class="hook-setup-page llm-settings-page">
+          <header class="hook-setup-heading">
+            <div>
+              <div class="hook-setup-kicker">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                设置
+              </div>
+              <h1 id="llm-settings-title">配置第三方 AI 推断</h1>
+              <p>连接 OpenAI 兼容的 Chat Completions 接口，仅在你在变更详情中手动确认后调用。</p>
+            </div>
+            <button
+              class="modal-close"
+              id="close-llm-settings"
+              type="button"
+              aria-label="关闭设置"
+            >
+              ×
+            </button>
+          </header>
+
+          <form class="llm-settings-form" id="llm-settings-form" novalidate>
+            <div class="llm-settings-group">
+              <div class="llm-settings-group-title">接口与模型</div>
+              <label class="llm-settings-field" for="llm-base-url">
+                <span>API 地址（Base URL）</span>
+                <input
+                  id="llm-base-url"
+                  name="baseUrl"
+                  type="url"
+                  placeholder="https://api.openai.com/v1"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <small class="llm-settings-hint">OpenAI 兼容接口地址，通常包含版本路径（如 /v1）。</small>
+              </label>
+              <label class="llm-settings-field" for="llm-model">
+                <span>模型 ID</span>
+                <input
+                  id="llm-model"
+                  name="model"
+                  type="text"
+                  placeholder="gpt-4o-mini"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <small class="llm-settings-hint">例如 gpt-4o-mini、deepseek-chat、qwen-plus。</small>
+              </label>
+              <label class="llm-settings-field" for="llm-api-key">
+                <span>API Key</span>
+                <input
+                  id="llm-api-key"
+                  name="apiKey"
+                  type="password"
+                  placeholder="填写 API Key"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                />
+                <small class="llm-settings-hint" id="llm-api-key-hint">密钥仅保存在本机，不会回传到界面；留空表示保持已保存的密钥。</small>
+              </label>
+              <label class="llm-settings-check" for="llm-clear-key">
+                <input id="llm-clear-key" type="checkbox" />
+                <span>清除已保存的 API Key</span>
+              </label>
+            </div>
+
+            <div class="llm-settings-group">
+              <div class="llm-settings-group-title">生成参数（已填入推荐默认值）</div>
+              <div class="llm-settings-grid">
+                <label class="llm-settings-field" for="llm-temperature">
+                  <span>温度（temperature）</span>
+                  <input id="llm-temperature" name="temperature" type="number" min="0" max="2" step="0.1" />
+                  <small class="llm-settings-hint">推荐 0.2；越低越稳定，越高越发散。</small>
+                </label>
+                <label class="llm-settings-field" for="llm-max-tokens">
+                  <span>最大输出 tokens</span>
+                  <input id="llm-max-tokens" name="maxTokens" type="number" min="1" max="32768" step="1" />
+                  <small class="llm-settings-hint">推荐 1500；过小可能截断 JSON 输出。</small>
+                </label>
+                <label class="llm-settings-field" for="llm-timeout">
+                  <span>请求超时（毫秒）</span>
+                  <input id="llm-timeout" name="timeoutMs" type="number" min="1000" max="600000" step="1000" />
+                  <small class="llm-settings-hint">推荐 60000；推理较慢的模型可适当调大。</small>
+                </label>
+              </div>
+              <label class="llm-settings-check" for="llm-response-format">
+                <input id="llm-response-format" type="checkbox" />
+                <span>使用 response_format: { type: "json_object" }</span>
+              </label>
+              <small class="llm-settings-hint">
+                开启时请求模型强制输出 JSON。若模型或网关不支持并返回 400，关闭后仍会按提示词要求输出 JSON 并容错解析。
+              </small>
+            </div>
+          </form>
+
+          <p class="hook-setup-note">
+            环境变量 WHYWEAVE_INFERENCE_API_KEY、WHYWEAVE_INFERENCE_BASE_URL、WHYWEAVE_INFERENCE_MODEL 会覆盖此处对应设置。
+          </p>
+          <p class="hook-setup-status" id="llm-settings-status" role="status" hidden></p>
+
+          <footer class="hook-setup-footer">
+            <button class="hook-setup-later llm-settings-reset" id="llm-settings-reset" type="button">
+              恢复推荐参数
+            </button>
+            <div class="hook-setup-actions">
+              <button class="hook-setup-later" id="llm-settings-cancel" type="button">取消</button>
+              <button class="hook-setup-install" id="llm-settings-save" type="button">保存设置</button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <aside class="hook-toast" id="hook-toast" role="status" aria-live="polite" hidden>
+        <button class="hook-toast-main" id="hook-toast-open" type="button">
+          <span class="hook-toast-mark" aria-hidden="true">W</span>
+          <span class="hook-toast-copy">
+            <strong>连接 AI 编码工具</strong>
+            <span id="hook-toast-message"></span>
+          </span>
+          <span class="hook-toast-action">配置</span>
+        </button>
+        <button
+          class="hook-toast-close"
+          id="hook-toast-close"
+          type="button"
+          aria-label="关闭提示"
+        >
+          ×
+        </button>
+      </aside>
+
       <main class="main">
-        <section class="page" aria-labelledby="welcome-title">
+        <section class="page" id="welcome-view" aria-labelledby="welcome-title">
           <header class="welcome-heading">
             <div class="eyebrow">
               <span class="eyebrow-dot" aria-hidden="true"></span>
@@ -86,27 +327,550 @@
               </span>
               <span class="start-arrow" aria-hidden="true">→</span>
             </a>
-            <div class="start-card">
-              <span class="start-icon open-icon" aria-hidden="true">↗</span>
-              <span class="start-copy">
-                <strong>打开已有空间…</strong>
-                <span>打开本机已有的项目空间</span>
-              </span>
-              <span class="start-arrow" aria-hidden="true">→</span>
-            </div>
           </div>
 
-          <section class="recent" aria-labelledby="recent-title">
-            <h2 id="recent-title">最近打开</h2>
-            <div class="recent-empty">
+          <section class="recent" id="spaces-section" aria-labelledby="spaces-title">
+            <div class="recent-heading">
+              <h2 id="spaces-title">最近打开</h2>
+              <a class="recent-all" id="recent-all" href="#all-spaces" hidden>
+                全部空间 <span id="space-total">0</span>
+                <span aria-hidden="true">→</span>
+              </a>
+            </div>
+            <div class="space-list" id="space-list"></div>
+            <div class="recent-empty" id="spaces-empty">
               <span class="recent-clock" aria-hidden="true">◷</span>
-              <strong>最近打开的空间会显示在这里</strong>
-              <p>创建或打开一个项目空间后，可以从这里继续。</p>
+              <strong>还没有项目空间</strong>
+              <p>创建项目空间后，可以在这里打开它。</p>
             </div>
           </section>
 
           <p class="local-note">项目空间和代码仓库关联信息保存在本机。</p>
           <p class="operation-status" id="operation-status" role="status" hidden></p>
+        </section>
+
+        <section class="workspace-view" id="space-view" aria-label="项目空间工作台" hidden>
+          <aside class="workspace-rail" aria-label="工作区导航">
+            <button class="workspace-rail-button" type="button" data-tooltip="收起侧边栏" aria-label="收起侧边栏">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+                <path d="M9 4.5v15" />
+                <path d="M7.2 10 5.6 12l1.6 2" />
+              </svg>
+            </button>
+
+            <div class="workspace-rail-divider" aria-hidden="true"></div>
+
+            <nav class="workspace-rail-nav" aria-label="主导航">
+              <button
+                class="workspace-rail-button active"
+                type="button"
+                data-tooltip="代码阅读"
+                aria-label="代码阅读"
+                aria-current="page"
+                data-workspace-view="reader"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+                  <path d="M14 3v6h6" />
+                  <path d="m10 12-2 2.5 2 2.5" />
+                  <path d="m14 12 2 2.5-2 2.5" />
+                </svg>
+              </button>
+              <button
+                class="workspace-rail-button"
+                type="button"
+                data-tooltip="变更理解"
+                aria-label="变更理解"
+                data-workspace-view="change"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+                  <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+                  <path d="M10.5 7h3.5a3.5 3.5 0 0 1 3.5 3.5v3" />
+                </svg>
+                <span class="workspace-rail-badge" id="change-rail-badge" aria-hidden="true" hidden></span>
+              </button>
+              <button
+                class="workspace-rail-button"
+                type="button"
+                data-tooltip="项目变更"
+                aria-label="项目变更"
+                data-workspace-view="project-diff"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+                  <path d="M12 4.5v15" />
+                  <path d="M6.5 9h3" />
+                  <path d="M6.5 12h3" />
+                  <path d="M14.5 12h3" />
+                  <path d="M14.5 15h3" />
+                </svg>
+              </button>
+              <button class="workspace-rail-button" type="button" data-tooltip="代码地图" aria-label="代码地图">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="6" cy="6" r="2.5" />
+                  <circle cx="6" cy="18" r="2.5" />
+                  <circle cx="18" cy="6" r="2.5" />
+                  <path d="M6 8.5v7" />
+                  <path d="M18 8.5a9 9 0 0 1-9 9" />
+                </svg>
+              </button>
+              <button class="workspace-rail-button" type="button" data-tooltip="项目资料" aria-label="项目资料">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+                  <path d="M14 3v6h6" />
+                  <path d="M9 13h6" />
+                  <path d="M9 17h6" />
+                </svg>
+              </button>
+              <button class="workspace-rail-button" type="button" data-tooltip="待整理" aria-label="待整理">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="8" />
+                  <path d="M12 8v4l2.5 1.5" />
+                </svg>
+              </button>
+            </nav>
+
+            <div class="workspace-rail-spacer" aria-hidden="true"></div>
+
+            <button
+              class="workspace-rail-button"
+              id="open-hook-settings-rail"
+              type="button"
+              data-tooltip="AI 编码工具"
+              aria-label="AI 编码工具"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4.5" y="7.5" width="15" height="11" rx="3" />
+                <path d="M12 4v3.5" />
+                <path d="M9 12v1.5" />
+                <path d="M15 12v1.5" />
+                <path d="M9.5 16h5" />
+              </svg>
+            </button>
+            <button
+              class="workspace-rail-button"
+              id="open-settings-rail"
+              type="button"
+              data-tooltip="设置"
+              aria-label="设置"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 7h10" />
+                <path d="M18 7h2" />
+                <circle cx="16" cy="7" r="2" />
+                <path d="M4 12h2" />
+                <path d="M10 12h10" />
+                <circle cx="8" cy="12" r="2" />
+                <path d="M4 17h7" />
+                <path d="M15 17h5" />
+                <circle cx="13" cy="17" r="2" />
+              </svg>
+            </button>
+          </aside>
+
+          <div class="workspace-main">
+            <div class="workspace-reader" id="reader-view">
+              <aside class="reader-explorer" aria-label="代码仓库文件">
+                <div class="reader-explorer-head">
+                  <span class="reader-explorer-title">
+                    <button
+                      class="reader-back-button"
+                      id="back-to-welcome"
+                      type="button"
+                      aria-label="返回项目空间列表"
+                      title="返回项目空间列表"
+                    >←</button>
+                    <span class="reader-explorer-name" id="reader-explorer-name" title="代码仓库">代码仓库</span>
+                  </span>
+                  <span class="reader-explorer-tools">
+                    <button
+                      class="reader-reveal-button"
+                      id="reader-reveal"
+                      type="button"
+                      title="定位当前文件"
+                      aria-label="定位当前文件"
+                      disabled
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="5.5" />
+                        <path d="M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5" />
+                      </svg>
+                    </button>
+                    <span class="reader-explorer-hint">只读</span>
+                  </span>
+                </div>
+                <div class="reader-tree" id="reader-tree"></div>
+                <p class="reader-tree-status" id="reader-tree-status" role="status" hidden></p>
+              </aside>
+
+              <section class="reader-editor" aria-label="代码阅读器">
+                <div class="reader-filebar">
+                  <div class="reader-tabs" id="reader-tabs" role="tablist" aria-label="已打开的文件"></div>
+                  <span class="reader-readonly-badge">只读</span>
+                </div>
+                <div class="reader-editor-host" id="reader-editor-host"></div>
+                <p class="reader-empty" id="reader-empty">从左侧选择一个文件开始阅读。</p>
+                <footer class="reader-statusbar">
+                  <span id="reader-status-path"></span>
+                  <span id="reader-status-meta"></span>
+                </footer>
+              </section>
+
+              <div class="reader-tab-menu" id="reader-tab-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-tab-action="close-others">关闭其他</button>
+                <button type="button" role="menuitem" data-tab-action="close-all">关闭所有</button>
+              </div>
+            </div>
+
+            <div class="workspace-change-view" id="workspace-change-view" hidden>
+              <div class="workspace-page">
+                <section class="workspace-page-heading">
+                  <div class="workspace-list-intro">
+                    <div class="workspace-eyebrow">
+                      <span class="workspace-eyebrow-dot"></span>
+                      <span class="workspace-change-space-name" id="workspace-change-space-name">项目空间</span>
+                      <span>·</span> 变更理解
+                    </div>
+                    <h1>作者说明与推断</h1>
+                    <div class="workspace-subheading">
+                      按时间倒序查看编码 AI 留下的实现说明。没有作者说明的记录，可以选择基于本轮上下文生成独立推断。
+                    </div>
+                    <div class="workspace-subheading workspace-snapshot-note">
+                      变更理解中的代码 diff 来自改动时捕获的快照，不代表当前最新代码。
+                    </div>
+                    <div class="workspace-list-stats">
+                      <span class="workspace-stat-chip" id="change-stat-total">0 条编码记录</span>
+                      <span class="workspace-stat-chip" id="change-stat-author">0 条有作者说明</span>
+                      <span class="workspace-stat-chip" id="change-stat-missing">0 条未捕获</span>
+                    </div>
+                  </div>
+                </section>
+
+                <div class="workspace-list-toolbar">
+                  <div class="workspace-filter-tabs" role="tablist" aria-label="记录筛选">
+                    <button
+                      class="workspace-filter-tab active"
+                      type="button"
+                      role="tab"
+                      aria-selected="true"
+                      data-change-filter="all"
+                    >
+                      全部记录 <span id="change-count-all">0</span>
+                    </button>
+                    <button
+                      class="workspace-filter-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      data-change-filter="author"
+                    >
+                      有作者说明 <span id="change-count-author">0</span>
+                    </button>
+                    <button
+                      class="workspace-filter-tab"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                      data-change-filter="missing"
+                    >
+                      未捕获 <span id="change-count-missing">0</span>
+                    </button>
+                  </div>
+                  <div class="workspace-list-tools">
+                    <select class="workspace-list-select" id="change-status-select" aria-label="按状态过滤">
+                      <option value="all">全部状态</option>
+                      <option value="unread">待查看</option>
+                      <option value="viewed">已查看</option>
+                      <option value="unconfirmed">待确认说明</option>
+                      <option value="confirmed">已确认说明</option>
+                    </select>
+                    <select class="workspace-list-select" id="change-repo-select" aria-label="筛选仓库">
+                      <option value="all">所有仓库</option>
+                    </select>
+                    <input
+                      class="workspace-list-search"
+                      id="change-search"
+                      type="search"
+                      placeholder="搜索说明、文件…"
+                      aria-label="搜索说明或文件"
+                      autocomplete="off"
+                      spellcheck="false"
+                    >
+                  </div>
+                </div>
+
+                <div class="workspace-list-caption">
+                  <span><strong>最近的编码记录</strong>　·　按 Hook 捕获时间倒序</span>
+                  <span id="change-caption-range"></span>
+                </div>
+
+                <div class="workspace-record-list" id="change-record-list" hidden></div>
+
+                <div class="workspace-empty-state" id="change-empty-state">
+                  还没有捕获到编码记录。使用 AI 编码工具完成一轮会话后，作者说明与推断会显示在这里。
+                </div>
+
+                <div class="workspace-footnote">
+                  作者说明是编码 AI 留下的自述；代码 diff 基于改动时捕获的快照；WhyWeave 推断会单独标明来源和证据。
+                </div>
+              </div>
+            </div>
+
+            <div class="workspace-change-detail" id="workspace-change-detail" tabindex="-1" hidden>
+              <div class="workspace-detail-page">
+                <button class="workspace-detail-back" id="change-detail-back" type="button">
+                  <span aria-hidden="true">←</span>
+                  返回变更理解
+                </button>
+
+                <header class="workspace-detail-heading">
+                  <div class="workspace-detail-intro">
+                    <div class="workspace-eyebrow">
+                      <span class="workspace-eyebrow-dot" aria-hidden="true"></span>
+                      <span class="workspace-change-space-name" id="change-detail-space-name">项目空间</span>
+                      <span>·</span> 变更理解
+                      <span>·</span>
+                      <span id="change-detail-date"></span>
+                    </div>
+                    <h1 id="change-detail-title">编码记录</h1>
+                    <p class="workspace-detail-summary" id="change-detail-summary"></p>
+                    <div class="workspace-detail-meta" id="change-detail-meta"></div>
+                  </div>
+                  <div class="workspace-detail-actions">
+                    <span class="workspace-detail-action-status" id="change-detail-confirm-status" role="status" hidden></span>
+                    <button class="workspace-detail-action primary" id="change-detail-confirm" type="button">
+                      <span aria-hidden="true">✓</span>
+                      <span id="change-detail-confirm-label">确认说明</span>
+                    </button>
+                  </div>
+                </header>
+
+                <div class="workspace-detail-grid">
+                  <div class="workspace-detail-column">
+                    <section class="workspace-detail-card" id="change-detail-conversation-card" aria-labelledby="change-detail-conversation-title" hidden>
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-conversation-title">
+                          <span class="workspace-detail-title-mark conversation" aria-hidden="true">≡</span>
+                          <span>本轮对话</span>
+                        </div>
+                        <span class="workspace-detail-small-label">用户输入 · 最后一条回复</span>
+                      </div>
+                      <div class="workspace-detail-card-body">
+                        <div class="workspace-detail-conversation-block">
+                          <div class="workspace-detail-conversation-head">
+                            <div class="workspace-detail-conversation-label">用户输入</div>
+                            <button class="workspace-detail-conversation-toggle" id="change-detail-user-prompt-toggle" type="button" aria-expanded="false" aria-controls="change-detail-user-prompt" hidden>展开</button>
+                          </div>
+                          <div class="workspace-detail-conversation-frame">
+                            <div class="workspace-detail-conversation-text" id="change-detail-user-prompt"></div>
+                          </div>
+                        </div>
+                        <div class="workspace-detail-conversation-block">
+                          <div class="workspace-detail-conversation-head">
+                            <div class="workspace-detail-conversation-label">最后一条回复</div>
+                            <button class="workspace-detail-conversation-toggle" id="change-detail-assistant-reply-toggle" type="button" aria-expanded="false" aria-controls="change-detail-assistant-reply" hidden>展开</button>
+                          </div>
+                          <div class="workspace-detail-conversation-frame">
+                            <div class="workspace-detail-conversation-text" id="change-detail-assistant-reply"></div>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section class="workspace-detail-card" aria-labelledby="change-detail-author-title">
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-author-title">
+                          <span class="workspace-detail-title-mark author" aria-hidden="true">✎</span>
+                          <span id="change-detail-author-title-text">AI 自述</span>
+                        </div>
+                        <span class="workspace-detail-badge" id="change-detail-author-badge">待开发者确认</span>
+                      </div>
+                      <div class="workspace-detail-card-body">
+                        <div class="workspace-detail-source-line">
+                          <span class="workspace-detail-source-avatar" id="change-detail-author-mark" aria-hidden="true">C</span>
+                          <span id="change-detail-author-source"></span>
+                        </div>
+                        <p class="workspace-detail-copy" id="change-detail-author-summary"></p>
+                        <div class="workspace-detail-decisions" id="change-detail-author-decisions"></div>
+                        <div class="workspace-missing-note" id="change-detail-author-missing" hidden>
+                          <span class="workspace-missing-icon" aria-hidden="true">ⓘ</span>
+                          <span>本轮最终回复中没有找到结构化的 AI 作者说明，这里只展示捕获到的会话与变更摘要。</span>
+                        </div>
+                        <button class="workspace-detail-code-link" id="change-detail-author-code" type="button" aria-expanded="false" aria-controls="change-detail-author-code-panel" hidden>
+                          <span aria-hidden="true">⌘</span>
+                          <span id="change-detail-author-code-path"></span>
+                          <span class="workspace-detail-code-link-meta" id="change-detail-author-code-meta"></span>
+                          <span class="workspace-detail-code-toggle" id="change-detail-author-code-toggle" aria-hidden="true">⌄</span>
+                        </button>
+                        <div class="workspace-detail-code-panel" id="change-detail-author-code-panel" hidden>
+                          <div class="workspace-detail-code-panel-head">
+                            <span>变更代码</span>
+                            <span id="change-detail-author-code-source"></span>
+                          </div>
+                          <div class="workspace-detail-code-body" id="change-detail-author-code-body"></div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <section class="workspace-detail-card" aria-labelledby="change-detail-inference-title">
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-inference-title">
+                          <span class="workspace-detail-title-mark inference" aria-hidden="true">✧</span>
+                          <span>代码意图推断</span>
+                          <span class="workspace-detail-title-hint">第三方 AI 基于代码和资料整理的解释</span>
+                        </div>
+                        <span class="workspace-detail-small-label" id="change-detail-inference-badge">未生成</span>
+                      </div>
+                      <div class="workspace-detail-card-body" id="change-detail-inference-body"></div>
+                    </section>
+                  </div>
+
+                  <aside class="workspace-detail-side">
+                    <section class="workspace-detail-card" id="change-detail-related-card" aria-labelledby="change-detail-related-title" hidden>
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-related-title">关联变更</div>
+                        <span class="workspace-detail-small-label" id="change-detail-related-count"></span>
+                      </div>
+                      <div class="workspace-detail-card-body" id="change-detail-related"></div>
+                    </section>
+
+                    <section class="workspace-detail-card" aria-labelledby="change-detail-files-title">
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-files-title">本次涉及的代码</div>
+                        <span class="workspace-detail-small-label" title="代码 diff 来自改动时捕获的快照，不代表当前最新代码">改动时快照</span>
+                      </div>
+                      <div class="workspace-detail-card-body">
+                        <div class="workspace-detail-snapshot-note">以下代码 diff 基于改动时捕获的快照，不是当前最新代码。</div>
+                        <div id="change-detail-files"></div>
+                      </div>
+                    </section>
+
+                    <section class="workspace-detail-card" aria-labelledby="change-detail-repos-title">
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-repos-title">系统空间中的仓库</div>
+                      </div>
+                      <div class="workspace-detail-card-body" id="change-detail-repos"></div>
+                    </section>
+
+                    <section class="workspace-detail-card" aria-labelledby="change-detail-materials-title">
+                      <div class="workspace-detail-card-head">
+                        <div class="workspace-detail-card-title" id="change-detail-materials-title">理解材料</div>
+                      </div>
+                      <div class="workspace-detail-card-body" id="change-detail-materials"></div>
+                    </section>
+
+                    <div class="workspace-detail-note">
+                      <span class="workspace-detail-note-icon" aria-hidden="true">ⓘ</span>
+                      <span>作者说明记录 AI 当时留下的内容；推断解释由 WhyWeave 根据代码和资料整理，会单独标明来源。</span>
+                    </div>
+                  </aside>
+                  <svg class="workspace-detail-connectors" id="change-detail-connectors" aria-hidden="true"></svg>
+                </div>
+
+                <div class="workspace-detail-footnote">WhyWeave 整理实现意图和依据，帮助你理解代码。</div>
+              </div>
+            </div>
+
+            <div class="workspace-project-diff" id="workspace-project-diff" hidden>
+              <div class="project-diff-page">
+                <header class="project-diff-header">
+                  <div class="project-diff-heading">
+                    <div class="workspace-eyebrow">
+                      <span class="workspace-eyebrow-dot" aria-hidden="true"></span>
+                      <span class="workspace-change-space-name" id="project-diff-space-name">项目空间</span>
+                      <span>·</span> 项目变更
+                    </div>
+                    <h1>项目变更 Diff</h1>
+                    <p class="workspace-subheading">
+                      逐文件对比当前分支与目标本地分支。左侧为当前分支文件，右侧为目标分支文件。
+                    </p>
+                  </div>
+                  <div class="project-diff-controls">
+                    <label class="project-diff-control">
+                      <span>仓库</span>
+                      <select class="workspace-list-select" id="project-diff-repo-select" aria-label="选择仓库"></select>
+                    </label>
+                    <label class="project-diff-control">
+                      <span>目标分支</span>
+                      <select class="workspace-list-select" id="project-diff-branch-select" aria-label="选择目标分支" disabled></select>
+                    </label>
+                    <button class="project-diff-refresh" id="project-diff-refresh" type="button" disabled>刷新</button>
+                  </div>
+                </header>
+                <div class="project-diff-context" aria-live="polite">
+                  <span class="project-diff-branch-chip is-current" id="project-diff-current-label">当前分支：—</span>
+                  <span class="project-diff-arrow" aria-hidden="true">↔</span>
+                  <span class="project-diff-branch-chip is-target" id="project-diff-target-label">目标分支：—</span>
+                </div>
+                <div class="project-diff-layout">
+                  <aside class="project-diff-sidebar" aria-label="变更文件列表">
+                    <div class="project-diff-summary" id="project-diff-summary">请选择仓库与目标分支。</div>
+                    <div class="project-diff-files" id="project-diff-files"></div>
+                  </aside>
+                  <section class="project-diff-pane" aria-label="文件左右差异">
+                    <header class="project-diff-file-head">
+                      <strong class="project-diff-file-path" id="project-diff-file-path">选择文件查看 Diff</strong>
+                      <span class="project-diff-file-meta" id="project-diff-file-meta"></span>
+                    </header>
+                    <div class="project-diff-side-labels">
+                      <div class="project-diff-side-label is-current" id="project-diff-side-current">当前分支</div>
+                      <div class="project-diff-side-label is-target" id="project-diff-side-target">目标分支</div>
+                    </div>
+                    <div class="project-diff-status" id="project-diff-status" role="status" hidden></div>
+                    <div class="project-diff-editor-wrap">
+                      <div class="project-diff-editor-host" id="project-diff-editor-host" hidden></div>
+                      <p class="project-diff-empty" id="project-diff-empty">选择左侧文件查看左右对比。</p>
+                    </div>
+                    <footer class="project-diff-foot">
+                      左侧为当前分支文件，右侧为目标分支文件；差异仅基于本地已提交分支内容计算。
+                    </footer>
+                  </section>
+                </div>
+              </div>
+            </div>
+
+            <div class="workspace-diff-drawer" id="workspace-diff-drawer" hidden>
+              <div class="workspace-diff-backdrop" id="workspace-diff-backdrop" aria-hidden="true"></div>
+              <aside class="workspace-diff-panel" id="workspace-diff-panel" role="dialog" aria-modal="true" aria-labelledby="workspace-diff-title" tabindex="-1">
+                <header class="workspace-diff-head">
+                  <div class="workspace-diff-heading">
+                    <div class="workspace-diff-eyebrow" id="workspace-diff-repo"></div>
+                    <h2 id="workspace-diff-title">变更代码</h2>
+                    <div class="workspace-diff-meta" id="workspace-diff-meta"></div>
+                  </div>
+                  <div class="workspace-diff-actions">
+                    <div class="workspace-diff-nav">
+                      <button type="button" id="workspace-diff-prev" aria-label="上一个文件">‹</button>
+                      <span id="workspace-diff-position"></span>
+                      <button type="button" id="workspace-diff-next" aria-label="下一个文件">›</button>
+                    </div>
+                    <button class="workspace-diff-close" type="button" id="workspace-diff-close" aria-label="关闭变更代码">✕</button>
+                  </div>
+                </header>
+                <div class="workspace-diff-status" id="workspace-diff-status" aria-live="polite" hidden></div>
+                <div class="workspace-diff-body" id="workspace-diff-body"></div>
+                <footer class="workspace-diff-foot" id="workspace-diff-foot" aria-live="polite"></footer>
+              </aside>
+            </div>
+
+            <div class="inference-modal" id="inference-confirm" hidden>
+              <div class="inference-modal-backdrop" id="inference-confirm-backdrop" aria-hidden="true"></div>
+              <div class="inference-modal-panel" role="dialog" aria-modal="true" aria-labelledby="inference-confirm-title">
+                <h2 id="inference-confirm-title">确认生成第三方 AI 推断</h2>
+                <p class="inference-modal-copy">
+                  本次仅在你确认后发送一次请求。以下内容将发送给第三方模型，用于生成独立的 WhyWeave 推断；结果会单独标明来源。
+                </p>
+                <div class="inference-modal-details" id="inference-confirm-details"></div>
+                <p class="inference-modal-warning" id="inference-confirm-warnings" hidden></p>
+                <div class="inference-modal-actions">
+                  <button type="button" class="workspace-inference-button" id="inference-confirm-cancel">取消</button>
+                  <button type="button" class="workspace-inference-button primary" id="inference-confirm-submit">确认并发送</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
     </div>

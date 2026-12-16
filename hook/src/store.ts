@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { acquireDirectoryLock, canonicalJson, sha256, writeJsonAtomic } from './atomic';
 import { isKnownEvent, isSnapshotEvent, normalizeEvent } from './adapters';
-import { captureSnapshot, inspectRepository } from './snapshot';
-import type { Client, NormalizedInput, WhyWeaveEvent } from './types';
+import { captureWorkspaceSnapshot, inspectWorkspace } from './snapshot';
+import type { Client, NormalizedInput, RepositoryInfo, WhyWeaveEvent } from './types';
 
 const MAX_INPUT_BYTES = 10 * 1024 * 1024;
 
@@ -70,7 +70,7 @@ export async function captureEvent(
   raw: unknown,
   captureDirectory: string,
 ): Promise<{ eventId: string; duplicate: boolean; eventPath?: string }> {
-  const input = normalizeEvent(client, raw);
+  const input = await normalizeEvent(client, raw);
   const key = idempotencyKey(input);
   const capturedAt = new Date().toISOString();
   const eventId = eventIdForIdempotencyKey(key);
@@ -89,33 +89,29 @@ export async function captureEvent(
     const warnings: string[] = [];
     let captureState: WhyWeaveEvent['capture_state'] = 'complete';
     let snapshotRefs: string[] = [];
-    let repository = {
-      root: null as string | null,
-      remoteIdentity: null as string | null,
-      branch: null as string | null,
-      headSha: null as string | null,
-    };
+    let directories: string[] = [];
+    let repositories: RepositoryInfo[] = [];
 
     if (!isKnownEvent(input.hookEvent)) {
       warnings.push('Unknown hook event was captured as a minimal envelope.');
       captureState = 'partial';
     } else if (isSnapshotEvent(input.hookEvent)) {
-      const snapshot = await captureSnapshot(captureV1Directory, input, eventId, capturedAt);
-      repository = snapshot.repository;
+      const snapshot = await captureWorkspaceSnapshot(captureV1Directory, input, eventId, capturedAt);
+      directories = snapshot.directories;
+      repositories = snapshot.repositories;
       warnings.push(...snapshot.warnings);
-      if (snapshot.snapshotId) snapshotRefs = [snapshot.snapshotId];
-      if (snapshot.captureState !== 'complete') captureState = 'partial';
-    } else if (input.cwd) {
-      try {
-        repository = inspectRepository(input.cwd);
-      } catch {
-        warnings.push('Git repository metadata is unavailable for this event.');
-        captureState = 'partial';
-      }
+      snapshotRefs = snapshot.snapshotIds;
+      captureState = snapshot.captureState;
+    } else if (input.cwd || input.workspaceDirectories.length > 0) {
+      const inspection = inspectWorkspace(input);
+      directories = inspection.directories;
+      repositories = inspection.repositories;
+      warnings.push(...inspection.warnings);
+      captureState = inspection.captureState;
     }
 
     const event: WhyWeaveEvent = {
-      schema_version: 1,
+      schema_version: 2,
       event_id: eventId,
       idempotency_key: key,
       captured_at: capturedAt,
@@ -131,12 +127,9 @@ export async function captureEvent(
         turn_id: input.turnId,
       },
       workspace: {
-        cwd: input.cwd,
-        repository_root: repository.root,
-        repository_id: null,
-        remote_identity: repository.remoteIdentity,
-        branch: repository.branch,
-        head_sha: repository.headSha,
+        cwd: input.cwd ? path.resolve(input.cwd) : null,
+        directories,
+        repositories,
       },
       payload: {
         session_start_reason: input.sessionStartReason,
@@ -153,26 +146,6 @@ export async function captureEvent(
   } finally {
     await releaseLock();
   }
-}
-
-export async function writeDiagnostic(
-  captureDirectory: string,
-  client: Client | null,
-  stage: string,
-  code: string,
-): Promise<string> {
-  const diagnosticId = randomUUID();
-  const diagnosticsDirectory = path.join(path.resolve(captureDirectory), 'v1', 'diagnostics');
-  await mkdir(diagnosticsDirectory, { recursive: true, mode: 0o700 });
-  await writeJsonAtomic(path.join(diagnosticsDirectory, `${diagnosticId}.json`), {
-    schema_version: 1,
-    diagnostic_id: diagnosticId,
-    captured_at: new Date().toISOString(),
-    client,
-    stage,
-    code,
-  });
-  return diagnosticId;
 }
 
 export function safeInputError(error: unknown): string {

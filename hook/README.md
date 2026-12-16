@@ -4,6 +4,8 @@
 
 This is a standalone TypeScript command-line program. Codex or Qoder runs it as a short-lived process and sends one event JSON object on stdin. It does not start Electron, call a model, or decide task boundaries. Event files remain on the local machine.
 
+Adding support for another AI coding client? See the [Hook Adapter Implementation Guide](../docs/hook-extension-guide.md).
+
 ## Build and run
 
 ```sh
@@ -22,7 +24,7 @@ Build the executable on each target platform. Install or copy it to a stable pat
 
 ## Install client hooks
 
-Use an absolute executable path and an absolute local capture path. The installer merges its entries into existing JSON without replacing unrelated settings:
+Use an absolute local capture path. The installer registers the running `whyweave-hook` executable by default; pass `--hook-path <path>` only to register a different executable. It merges entries into existing JSON without replacing unrelated settings:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -31,13 +33,11 @@ chmod +x "$HOME/.local/bin/whyweave-hook"
 
 "$HOME/.local/bin/whyweave-hook" install \
   --client codex \
-  --hook-path "$HOME/.local/bin/whyweave-hook" \
   --capture-dir "$HOME/Library/Application Support/WhyWeave/capture" \
   --project-dir "$PWD"
 
 "$HOME/.local/bin/whyweave-hook" install \
   --client qoder \
-  --hook-path "$HOME/.local/bin/whyweave-hook" \
   --capture-dir "$HOME/Library/Application Support/WhyWeave/capture" \
   --project-dir "$PWD"
 ```
@@ -46,9 +46,9 @@ Codex config is written to `.codex/hooks.json`; Qoder uses the user-local `.qode
 
 ## Captured data and limits
 
-`SessionStart` and `Stop` save a worktree-versus-HEAD snapshot. `UserPromptSubmit` saves the prompt. Only allowlisted fields are copied from client input; full transcripts, tool calls, environment variables, and credentials are not persisted. Snapshot manifests include SHA-256 hashes. `.git`, common dependency/build directories, likely secrets, binary files, files larger than 2 MiB, and untracked content beyond 10 MiB per snapshot are excluded and listed in the manifest. Git errors produce a partial/failed snapshot and warning while preserving the event envelope. Git inspection disables optional index writes, external diff programs, and text conversion filters.
+`SessionStart` and `Stop` save a worktree-versus-HEAD snapshot per unique Git repository. Qoder events that declare `workspace_dirs` (from `--add-dir`) are resolved directory by directory, and one snapshot is written for each unique repository; declared directories that are not Git repositories stay in `workspace.directories`, add a warning, and mark the event `partial`. Codex hook input exposes the primary `cwd`; when `transcript_path` is present, the Codex adapter reads only the first `session_meta` line (capped at 1 MiB) to collect `runtime_workspace_roots` (for example from `--add-dir`) and falls back to `cwd` if the metadata cannot be read. The rest of the transcript is never read or persisted. `UserPromptSubmit` saves the prompt. Only allowlisted fields are copied from client input; full transcripts, tool calls, environment variables, and credentials are not persisted. Snapshot manifests include SHA-256 hashes. `.git`, common dependency/build directories, likely secrets, binary files, files larger than 2 MiB, and untracked content beyond 10 MiB per snapshot are excluded and listed in the manifest with `reason` (`secret_pattern`, `binary`, `size_limit`, `excluded_path`, or `unreadable`) and `bytes`. Git errors produce a partial/failed snapshot and warning while preserving the event envelope. Git inspection disables optional index writes, external diff programs, and text conversion filters.
 
-Events are independent JSON files written atomically. Retries are deduplicated by a content-derived idempotency key. Diagnostics contain only a generic error code, stage, client, and timestamp. Codex receives `{}` on stdout; Qoder receives no stdout. Capture errors do not block the client from finishing its response.
+Events are independent JSON files written atomically. Retries are deduplicated by a content-derived idempotency key. Diagnostics record severity, stage, error code, message, client/event source, related event and snapshot IDs, and whether the failure is retryable; they never contain prompts, replies, or source code. Codex receives `{}` on stdout; Qoder receives no stdout. Capture errors do not block the client from finishing its response.
 
 ## Electron packaging boundary
 

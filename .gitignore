@@ -117,6 +117,7 @@ dist
 
 # Local workspace metadata and platform files
 .codemap/
+.qoder/
 .DS_Store
 
 # Electron and Hook build outputs
