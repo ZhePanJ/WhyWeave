@@ -12,6 +12,14 @@ const { listRecordViews, markRecordViewed } = require('./record-views');
 const { getRepositoryDiffOverview, readRepositoryDiffFile } = require('./project-diff');
 const { readNavigationState, saveNavigationState } = require('./navigation-state');
 const {
+  readLanguageState,
+  saveLanguageState,
+  normalizeLanguagePreference,
+  resolveDefaultLanguage,
+  resolveEffectiveLanguage,
+} = require('./language');
+const { translate } = require('./i18n');
+const {
   getInferenceState,
   generateInferenceState,
   cancelInferenceState,
@@ -31,6 +39,39 @@ app.setName('WhyWeave');
 
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
+
+let currentLanguage = 'en';
+
+function getSystemLocales() {
+  const preferred = typeof app.getPreferredSystemLanguages === 'function'
+    ? app.getPreferredSystemLanguages()
+    : [];
+  const locale = typeof app.getLocale === 'function' ? app.getLocale() : null;
+  return [...(Array.isArray(preferred) ? preferred : []), locale].filter(Boolean);
+}
+
+function mainT(text, params) {
+  return translate(text, currentLanguage, params);
+}
+
+// 根据系统语言与已保存偏好计算系统语言、规范化偏好和下一次启动的生效语言。
+// 输入：preference 语言偏好；输出：{ preference, systemLanguage, nextLanguage }。
+function buildLanguageInfo(preference) {
+  const locales = getSystemLocales();
+  const normalizedPreference = normalizeLanguagePreference(preference) || 'system';
+  const systemLanguage = resolveDefaultLanguage(locales);
+  const nextLanguage = resolveEffectiveLanguage(normalizedPreference, locales);
+  return { preference: normalizedPreference, systemLanguage, nextLanguage };
+}
+
+// 启动时加载用户语言偏好并解析默认语言。
+// 输入：无；输出：已保存的语言状态对象。
+async function loadCurrentLanguage() {
+  const state = await readLanguageState(app.getPath('userData'));
+  const info = buildLanguageInfo(state.preference);
+  currentLanguage = info.nextLanguage;
+  return state;
+}
 
 const execFileAsync = promisify(execFile);
 const SPACE_METADATA_FILE = 'space.json';
@@ -132,12 +173,12 @@ async function showGitValidationMessage(window, selectedPath, error) {
   const gitMissing = error.code === 'GIT_NOT_INSTALLED';
   const options = {
     type: 'warning',
-    title: '无法添加代码仓库',
-    message: gitMissing ? '未找到 Git。' : '所选目录不是 Git 项目。',
+    title: mainT('无法添加代码仓库'),
+    message: gitMissing ? mainT('未找到 Git。') : mainT('所选目录不是 Git 项目。'),
     detail: gitMissing
-      ? '请先安装 Git，再添加本地代码仓库。'
-      : `${error.message}\n\n请选择已初始化 Git 的项目目录。\n${selectedPath}`,
-    buttons: ['知道了'],
+      ? mainT('请先安装 Git，再添加本地代码仓库。')
+      : `${translate(error.message, currentLanguage)}\n\n${mainT('请选择已初始化 Git 的项目目录。')}\n${selectedPath}`,
+    buttons: [mainT('知道了')],
   };
   if (window) await dialog.showMessageBox(window, options);
   else await dialog.showMessageBox(options);
@@ -146,8 +187,8 @@ async function showGitValidationMessage(window, selectedPath, error) {
 async function pickGitRepository(event) {
   const window = BrowserWindow.fromWebContents(event.sender);
   const options = {
-    title: '选择本地 Git 仓库',
-    buttonLabel: '选择仓库',
+    title: mainT('选择本地 Git 仓库'),
+    buttonLabel: mainT('选择仓库'),
     properties: ['openDirectory'],
   };
   const selection = window
@@ -166,8 +207,8 @@ async function pickGitRepository(event) {
       ok: false,
       canceled: false,
       message: error.code === 'GIT_NOT_INSTALLED'
-        ? '未找到 Git。请先安装 Git，再添加本地代码仓库。'
-        : error.message || '无法读取所选目录。',
+        ? mainT('未找到 Git。请先安装 Git，再添加本地代码仓库。')
+        : translate(error.message || '无法读取所选目录。', currentLanguage),
     };
   }
 }
@@ -574,10 +615,10 @@ async function removeProjectSpace(event, directoryName, name) {
   const displayName = typeof name === 'string' && name.trim() ? name.trim() : directoryName;
   const options = {
     type: 'warning',
-    title: '移除项目空间',
-    message: `移除项目空间“${displayName}”？`,
-    detail: '只会删除 WhyWeave 在本机保存的空间信息，不会删除代码仓库中的任何文件。',
-    buttons: ['移除', '取消'],
+    title: mainT('移除项目空间'),
+    message: mainT('移除项目空间“{0}”？', [displayName]),
+    detail: mainT('只会删除 WhyWeave 在本机保存的空间信息，不会删除代码仓库中的任何文件。'),
+    buttons: [mainT('移除'), mainT('取消')],
     defaultId: 1,
     cancelId: 1,
   };
@@ -909,6 +950,34 @@ ipcMain.handle('navigation:get', async () => ({
 ipcMain.on('navigation:save', (_event, payload) => {
   void saveNavigationState(app.getPath('userData'), payload).catch(() => {});
 });
+
+ipcMain.handle('settings:language:get', async () => {
+  const state = await readLanguageState(app.getPath('userData'));
+  return {
+    ok: true,
+    currentLanguage,
+    ...buildLanguageInfo(state.preference),
+  };
+});
+ipcMain.handle('settings:language:set', async (_event, preference) => {
+  const normalized = typeof preference === 'string' ? preference.trim().toLowerCase() : '';
+  if (!['system', 'zh', 'en'].includes(normalized)) {
+    return { ok: false, message: mainT('语言设置无效。') };
+  }
+  const saved = await saveLanguageState(app.getPath('userData'), { version: 1, preference: normalized });
+  if (!saved.ok) return { ok: false, message: mainT('保存语言设置失败，请重试。') };
+  const info = buildLanguageInfo(saved.state.preference);
+  return {
+    ok: true,
+    currentLanguage,
+    ...info,
+    restartRequired: info.nextLanguage !== currentLanguage,
+  };
+});
+ipcMain.on('app:relaunch', () => {
+  app.relaunch();
+  app.quit();
+});
 ipcMain.handle('spaces:remove', (event, payload) => (
   removeProjectSpace(event, payload?.directoryName, payload?.name)
 ));
@@ -943,73 +1012,73 @@ function installApplicationMenu() {
     {
       label: 'WhyWeave',
       submenu: [
-        { role: 'about', label: 'About WhyWeave' },
+        { role: 'about', label: mainT('关于 WhyWeave') },
         { type: 'separator' },
         {
-          label: '设置…',
+          label: mainT('设置…'),
           accelerator: 'CmdOrCtrl+,',
           click: () => openSettings(),
         },
         { type: 'separator' },
-        { role: 'services', submenu: [] },
+        { role: 'services', label: mainT('服务'), submenu: [] },
         { type: 'separator' },
-        { role: 'hide', label: 'Hide WhyWeave' },
-        { role: 'hideOthers' },
-        { role: 'unhide' },
+        { role: 'hide', label: mainT('隐藏 WhyWeave') },
+        { role: 'hideOthers', label: mainT('隐藏其他') },
+        { role: 'unhide', label: mainT('全部显示') },
         { type: 'separator' },
-        { role: 'quit', label: 'Quit WhyWeave' },
+        { role: 'quit', label: mainT('退出 WhyWeave') },
       ],
     },
     {
-      label: 'File',
+      label: mainT('文件'),
       submenu: [
         {
-          label: '新建窗口',
+          label: mainT('新建窗口'),
           accelerator: 'CmdOrCtrl+N',
-          click: () => createWindow(),
+          click: () => createWindow({ openWelcome: true }),
         },
-        { label: '打开…', accelerator: 'CmdOrCtrl+O' },
+        { label: mainT('打开…'), accelerator: 'CmdOrCtrl+O' },
         {
-          label: '最近打开',
-          submenu: [{ label: '暂无最近打开', enabled: false }],
+          label: mainT('最近打开'),
+          submenu: [{ label: mainT('暂无最近打开'), enabled: false }],
         },
         { type: 'separator' },
-        { role: 'close' },
+        { role: 'close', label: mainT('关闭窗口') },
       ],
     },
     {
-      label: 'Edit',
+      label: mainT('编辑'),
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        { role: 'undo', label: mainT('撤销') },
+        { role: 'redo', label: mainT('重做') },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
+        { role: 'cut', label: mainT('剪切') },
+        { role: 'copy', label: mainT('复制') },
+        { role: 'paste', label: mainT('粘贴') },
+        { role: 'selectAll', label: mainT('全选') },
       ],
     },
     {
-      label: 'View',
+      label: mainT('视图'),
       submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { role: 'toggleDevTools' },
+        { role: 'reload', label: mainT('重新加载') },
+        { role: 'forceReload', label: mainT('强制重新加载') },
+        { role: 'toggleDevTools', label: mainT('开发者工具') },
         { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
+        { role: 'resetZoom', label: mainT('重置缩放') },
+        { role: 'zoomIn', label: mainT('放大') },
+        { role: 'zoomOut', label: mainT('缩小') },
         { type: 'separator' },
-        { role: 'togglefullscreen' },
+        { role: 'togglefullscreen', label: mainT('切换全屏') },
       ],
     },
     {
-      label: 'Window',
+      label: mainT('窗口'),
       submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
+        { role: 'minimize', label: mainT('最小化') },
+        { role: 'zoom', label: mainT('缩放') },
         { type: 'separator' },
-        { role: 'front' },
+        { role: 'front', label: mainT('前置全部窗口') },
       ],
     },
   ];
@@ -1133,8 +1202,51 @@ function scheduleWindowStateSave(window) {
   windowStateSaveTimer.unref?.();
 }
 
-// 创建主窗口并恢复上次窗口位置与尺寸，同时设置窗口图标供任务栏与开发环境使用。
-function createWindow() {
+// 读取程序坞菜单中窗口条目的标题，缺少标题时回退为应用名或本地化窗口序号。
+// 输入：window 窗口对象与 index 窗口序号；输出：菜单标签文本。
+function getDockWindowLabel(window, index) {
+  if (window.isDestroyed()) return '';
+  const title = window.getTitle().trim();
+  if (title) return title;
+  return index === 0 ? 'WhyWeave' : mainT('WhyWeave 窗口 {0}', [index + 1]);
+}
+
+// 将指定窗口恢复显示并置于前台，兼容最小化窗口。
+// 输入：window 目标窗口；输出：无。
+function focusDockWindow(window) {
+  if (window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+// 重建 macOS 程序坞右键菜单，列出当前所有打开的窗口并支持点击切换。
+// 输入：无；输出：无。
+function updateDockMenu() {
+  if (process.platform !== 'darwin' || !app.dock) return;
+  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
+  const template = [
+    {
+      label: mainT('新建窗口'),
+      click: () => createWindow({ openWelcome: true }),
+    },
+  ];
+  if (windows.length > 0) {
+    template.push({ type: 'separator' });
+    windows.forEach((window, index) => {
+      template.push({
+        label: getDockWindowLabel(window, index),
+        click: () => focusDockWindow(window),
+      });
+    });
+  }
+  app.dock.setMenu(Menu.buildFromTemplate(template));
+}
+
+// 创建主窗口并恢复上次窗口位置与尺寸；openWelcome 为 true 时进入启动页而非恢复上次页面。
+// 输入：options.openWelcome 是否默认打开启动页；输出：新建的 BrowserWindow。
+function createWindow(options = {}) {
+  const openWelcome = options.openWelcome === true;
   const initialState = getInitialWindowState();
   const windowOptions = {
     ...initialState.bounds,
@@ -1179,13 +1291,19 @@ function createWindow() {
     windowStateSaveTimer = null;
     saveWindowState(window);
   });
+  window.on('page-title-updated', () => updateDockMenu());
+  window.on('closed', () => updateDockMenu());
 
-  window.loadFile(path.join(__dirname, 'index.html'));
+  const query = { lang: currentLanguage };
+  if (openWelcome) query.startup = 'welcome';
+  void window.loadFile(path.join(__dirname, 'index.html'), { query });
+  updateDockMenu();
   return window;
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   registerHookOnboardingIpc();
+  await loadCurrentLanguage();
   const dockIconPath = process.platform === 'darwin' && fs.existsSync(APP_DOCK_ICON_PATH)
     ? APP_DOCK_ICON_PATH
     : APP_ICON_PATH;

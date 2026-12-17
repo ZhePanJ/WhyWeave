@@ -4817,6 +4817,52 @@ button.workspace-related-record-row:focus-visible {
   margin-right: auto;
 }
 
+.language-settings-form {
+  margin-top: 16px;
+}
+
+.language-settings-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  color: #4d5c6d;
+  background: #fff;
+  border: 1px solid #e1e8ef;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.language-settings-option:hover,
+.language-settings-option:focus-within {
+  border-color: #c8dbf3;
+}
+
+.language-settings-option input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: #5e91d0;
+}
+
+.language-settings-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.language-settings-option-copy strong {
+  color: #2c3746;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.language-settings-option-copy small {
+  color: #8795a5;
+  font-size: 11.5px;
+}
+
 @media (max-width: 720px) {
   .llm-settings-grid {
     grid-template-columns: 1fr;

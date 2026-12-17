@@ -7,13 +7,14 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data:; font-src 'self' data:"
     />
-    <title></title>
+    <title>WhyWeave</title>
     <link rel="icon" type="image/png" href="assets/icon.png" />
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css" />
     <script src="node_modules/@xterm/xterm/lib/xterm.js"></script>
     <script src="node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
     <script src="node_modules/monaco-editor/min/vs/loader.js"></script>
+    <script src="i18n.js" defer></script>
     <script src="renderer.js" defer></script>
   </head>
   <body>
@@ -169,6 +170,17 @@
               >
                 Hook 配置
               </button>
+              <button
+                class="settings-nav-item"
+                id="settings-tab-language"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="settings-panel-language"
+                data-settings-section="language"
+              >
+                界面语言
+              </button>
             </nav>
 
             <div class="settings-content">
@@ -316,6 +328,72 @@
                     </button>
                     <button class="hook-setup-install" id="hook-setup-install" type="button" disabled>
                       安装所选 Hook
+                    </button>
+                  </div>
+                </footer>
+              </section>
+
+              <section
+                class="settings-panel"
+                id="settings-panel-language"
+                role="tabpanel"
+                aria-labelledby="settings-tab-language"
+                hidden
+              >
+                <header class="settings-panel-head">
+                  <h2>界面语言</h2>
+                  <p>选择 WhyWeave 的界面显示语言。更改后需要重启应用才能生效。</p>
+                </header>
+
+                <div class="language-settings-form">
+                  <div class="llm-settings-group">
+                    <div class="llm-settings-group-title">应用显示语言</div>
+                    <label class="language-settings-option" for="language-preference-system">
+                      <input
+                        id="language-preference-system"
+                        type="radio"
+                        name="language-preference"
+                        value="system"
+                      />
+                      <span class="language-settings-option-copy">
+                        <strong>跟随系统默认</strong>
+                        <small id="language-system-hint">当前系统语言：简体中文</small>
+                      </span>
+                    </label>
+                    <label class="language-settings-option" for="language-preference-zh">
+                      <input
+                        id="language-preference-zh"
+                        type="radio"
+                        name="language-preference"
+                        value="zh"
+                      />
+                      <span class="language-settings-option-copy">
+                        <strong>简体中文</strong>
+                      </span>
+                    </label>
+                    <label class="language-settings-option" for="language-preference-en">
+                      <input
+                        id="language-preference-en"
+                        type="radio"
+                        name="language-preference"
+                        value="en"
+                      />
+                      <span class="language-settings-option-copy">
+                        <strong>English</strong>
+                      </span>
+                    </label>
+                  </div>
+                  <p class="hook-setup-note">
+                    默认根据操作系统语言自动选择：系统语言为中文时使用中文，其他语言使用英文。
+                  </p>
+                  <p class="hook-setup-status" id="language-settings-status" role="status" hidden></p>
+                </div>
+
+                <footer class="hook-setup-footer">
+                  <button class="hook-setup-later" id="language-settings-close" type="button">关闭</button>
+                  <div class="hook-setup-actions">
+                    <button class="hook-setup-install" id="language-settings-restart" type="button" disabled>
+                      重启应用
                     </button>
                   </div>
                 </footer>

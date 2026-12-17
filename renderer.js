@@ -153,6 +153,12 @@ const settingsModalClose = document.getElementById('settings-modal-close');
 const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
 const settingsPanelAi = document.getElementById('settings-panel-ai');
 const settingsPanelHook = document.getElementById('settings-panel-hook');
+const settingsPanelLanguage = document.getElementById('settings-panel-language');
+const languagePreferenceInputs = [...document.querySelectorAll('input[name="language-preference"]')];
+const languageSystemHint = document.getElementById('language-system-hint');
+const languageSettingsStatus = document.getElementById('language-settings-status');
+const languageSettingsClose = document.getElementById('language-settings-close');
+const languageSettingsRestart = document.getElementById('language-settings-restart');
 const llmSettingsForm = document.getElementById('llm-settings-form');
 const llmBaseUrlInput = document.getElementById('llm-base-url');
 const llmModelInput = document.getElementById('llm-model');
@@ -203,6 +209,28 @@ let navigationStateLoaded = false;
 let navigationRestoreToken = 0;
 let navigationSaveTimer = null;
 let isRestoringNavigation = false;
+const startupParams = new URLSearchParams(window.location.search);
+const activeLanguage = (() => {
+  const i18n = window.WhyWeaveI18n;
+  const fromQuery = i18n?.normalizeLanguage?.(startupParams.get('lang'));
+  if (fromQuery) return fromQuery;
+  const locales = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : [navigator.language];
+  const firstLocale = locales.find((item) => typeof item === 'string' && item.trim());
+  return String(firstLocale || '').trim().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+})();
+function tr(text, params) {
+  return window.WhyWeaveI18n?.translate
+    ? window.WhyWeaveI18n.translate(text, activeLanguage, params)
+    : text;
+}
+window.WhyWeaveI18n?.installDomTranslator?.(document.documentElement, activeLanguage);
+const openWelcomeOnStartup = startupParams.get('startup') === 'welcome';
+let hasEnteredSpaceInWindow = false;
+if (openWelcomeOnStartup) {
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+}
 let monacoEditor = null;
 let monacoLoadPromise = null;
 let terminalSessions = [];
@@ -227,6 +255,8 @@ let llmSettingsDefaults = null;
 let llmSettingsSaving = false;
 let llmSettingsTesting = false;
 let llmSettingsTestToken = 0;
+let languageSettingsState = null;
+let languageSettingsSaving = false;
 let selectedHookToolIds = new Set();
 let isInstallingHooks = false;
 let hookInstallMode = 'install';
@@ -324,12 +354,17 @@ function getSpaceAvatar(name) {
   return first ? first.toUpperCase() : '·';
 }
 
-// 汇总成“3 个仓库 · store-web、order-service…”格式；preview 为 true 时只列两个仓库名。
+// 按当前界面语言汇总成“3 个仓库 · store-web、order-service…”格式；preview 为 true 时只列两个仓库名。
 function describeSpaceRepositories(repositories, preview) {
   const names = repositories.map((repository) => getRepositoryName(repository.path));
   const shown = preview ? names.slice(0, 2) : names;
-  const suffix = preview && names.length > 2 ? ' 等' : '';
-  return `${repositories.length} 个仓库 · ${shown.join('、')}${suffix}`;
+  const english = activeLanguage === 'en';
+  const suffix = preview && names.length > 2 ? (english ? ', etc.' : ' 等') : '';
+  return tr('{0} 个仓库 · {1}{2}', [
+    repositories.length,
+    shown.join(english ? ', ' : '、'),
+    suffix,
+  ]);
 }
 
 // 生成空间行：首字头像、名称、仓库摘要与相对时间；传入 onRemove 时在卡片旁附加“移除”按钮。
@@ -665,8 +700,11 @@ function createChangeRecordCard(record) {
   const status = document.createElement('span');
   status.className = `workspace-record-status ${isAuthor ? 'is-author' : 'is-missing'}${confirmed ? ' is-confirmed' : ''}`;
   status.textContent = isAuthor
-    ? `✎ ${getClientLabel(record.client)}自述 · ${confirmed ? '已确认' : '未确认'}`
-    : '作者说明未捕获';
+    ? tr('✎ {0}自述 · {1}', [
+      getClientLabel(record.client),
+      confirmed ? tr('已确认') : tr('未确认'),
+    ])
+    : tr('作者说明未捕获');
 
   const enter = document.createElement('span');
   enter.className = 'workspace-record-enter';
@@ -1613,8 +1651,15 @@ function appendInferenceEvidence(container, preview) {
     list.append(item);
   };
   if (preview.recordCount > 1) {
-    const names = Array.isArray(preview.repositoryNames) ? preview.repositoryNames.join('、') : '';
-    addItem(`关联变更 · 已合并 ${preview.recordCount} 条记录${names ? `（${names}）` : ''}的对话与代码证据`);
+    const english = activeLanguage === 'en';
+    const names = Array.isArray(preview.repositoryNames)
+      ? preview.repositoryNames.join(english ? ', ' : '、')
+      : '';
+    const nameSuffix = names ? (english ? ` (${names})` : `（${names}）`) : '';
+    addItem(tr('关联变更 · 已合并 {0} 条记录{1}的对话与代码证据', [
+      preview.recordCount,
+      nameSuffix,
+    ]));
   }
   const contextCandidates = Number.isInteger(preview.discussionCandidateCount)
     ? preview.discussionCandidateCount
@@ -1654,16 +1699,20 @@ function appendInferenceEvidence(container, preview) {
   }
   const excluded = Array.isArray(preview.excludedFiles) ? preview.excludedFiles : [];
   if (excluded.length > 0) {
-    const names = excluded.slice(0, 3).map((item) => item.path).join('、');
-    const title = excluded.map((item) => `${item.path}（${item.reason}）`).join('\n');
-    addItem(`已按 Hook 规则排除 ${excluded.length} 个文件：${names}${excluded.length > 3 ? ' 等' : ''}`, title);
+    const english = activeLanguage === 'en';
+    const names = excluded.slice(0, 3).map((item) => item.path).join(english ? ', ' : '、');
+    const title = excluded
+      .map((item) => (english ? `${item.path} (${item.reason})` : `${item.path}（${item.reason}）`))
+      .join('\n');
+    const more = excluded.length > 3 ? (english ? ', etc.' : ' 等') : '';
+    addItem(tr('已按 Hook 规则排除 {0} 个文件：{1}{2}', [excluded.length, names, more]), title);
   }
   const omissions = Array.isArray(preview.omissions) ? preview.omissions : [];
   if (omissions.length > 0) {
-    addItem(
-      `证据已按预算裁剪：${omissions[0]}${omissions.length > 1 ? ` 等 ${omissions.length} 项` : ''}`,
-      omissions.join('\n'),
-    );
+    const extra = omissions.length > 1
+      ? (activeLanguage === 'en' ? `, etc. (${omissions.length} items)` : ` 等 ${omissions.length} 项`)
+      : '';
+    addItem(tr('证据已按预算裁剪：{0}{1}', [omissions[0], extra]), omissions.join('\n'));
   }
   container.append(list);
 }
@@ -2315,7 +2364,7 @@ async function ensureReaderEditor() {
 }
 
 function getProjectDiffStatusLabel(status) {
-  return PROJECT_DIFF_STATUS_LABELS[status] || status || '变更';
+  return tr(PROJECT_DIFF_STATUS_LABELS[status] || status || '变更');
 }
 
 // 释放当前左右对比模型并清空 Diff 编辑器绑定，避免切换分支或空间后残留旧内容。
@@ -2404,7 +2453,7 @@ function updateProjectDiffContextLabels(overview) {
     || (overview.headSha ? `分离 HEAD ${overview.headSha}` : 'HEAD');
   projectDiffCurrentLabel.textContent = `当前分支：${current}`;
   projectDiffCurrentLabel.title = projectDiffCurrentLabel.textContent;
-  projectDiffTargetLabel.textContent = `目标分支：${overview.targetBranch || '未选择'}`;
+  projectDiffTargetLabel.textContent = tr('目标分支：{0}', [overview.targetBranch || tr('未选择')]);
   projectDiffTargetLabel.title = projectDiffTargetLabel.textContent;
 }
 
@@ -2429,9 +2478,11 @@ function renderProjectDiffBranchOptions(overview) {
 
 function getProjectDiffSideMeta(side) {
   if (!side) return '';
-  if (!side.exists) return '文件不存在';
-  if (side.tooLarge) return side.bytes ? `文件过大（${formatFileSize(side.bytes)}）` : '文件过大';
-  if (side.binary) return '二进制或非文本文件';
+  if (!side.exists) return tr('文件不存在');
+  if (side.tooLarge) {
+    return side.bytes ? tr('文件过大（{0}）', [formatFileSize(side.bytes)]) : tr('文件过大');
+  }
+  if (side.binary) return tr('二进制或非文本文件');
   return '';
 }
 
@@ -2530,26 +2581,38 @@ async function renderProjectDiffContent(result, token) {
   const targetMeta = getProjectDiffSideMeta(target);
   setProjectDiffSideLabel(
     projectDiffSideCurrent,
-    `当前分支 · ${result.currentBranch || 'HEAD'} · ${result.path}${currentMeta ? ` · ${currentMeta}` : ''}`,
+    tr('当前分支 · {0} · {1}', [
+      result.currentBranch || 'HEAD',
+      `${result.path}${currentMeta ? ` · ${currentMeta}` : ''}`,
+    ]),
   );
   setProjectDiffSideLabel(
     projectDiffSideTarget,
-    `目标分支 · ${result.targetBranch} · ${result.targetPath || result.path}${targetMeta ? ` · ${targetMeta}` : ''}`,
+    tr('目标分支 · {0} · {1}', [
+      result.targetBranch,
+      `${result.targetPath || result.path}${targetMeta ? ` · ${targetMeta}` : ''}`,
+    ]),
   );
 
   const unsupported = [];
   if (current.exists && current.tooLarge) {
-    unsupported.push(`当前分支文件过大${current.bytes ? `（${formatFileSize(current.bytes)}）` : ''}`);
+    unsupported.push(current.bytes
+      ? tr('当前分支文件过大（{0}）', [formatFileSize(current.bytes)])
+      : tr('当前分支文件过大'));
   } else if (current.exists && current.binary) {
-    unsupported.push('当前分支文件为二进制或非文本文件');
+    unsupported.push(tr('当前分支文件为二进制或非文本文件'));
   }
   if (target.exists && target.tooLarge) {
-    unsupported.push(`目标分支文件过大${target.bytes ? `（${formatFileSize(target.bytes)}）` : ''}`);
+    unsupported.push(target.bytes
+      ? tr('目标分支文件过大（{0}）', [formatFileSize(target.bytes)])
+      : tr('目标分支文件过大'));
   } else if (target.exists && target.binary) {
-    unsupported.push('目标分支文件为二进制或非文本文件');
+    unsupported.push(tr('目标分支文件为二进制或非文本文件'));
   }
   if (unsupported.length > 0) {
-    const message = `${unsupported.join('；')}，暂不支持在差异编辑器中对比。`;
+    const message = tr('{0}，暂不支持在差异编辑器中对比。', [
+      unsupported.join(activeLanguage === 'en' ? '; ' : '；'),
+    ]);
     setProjectDiffEmptyState(message);
     showProjectDiffStatus(message, true);
     return;
@@ -2600,16 +2663,17 @@ async function loadProjectDiffFile(filePath) {
   const renamed = entry && entry.targetPath && entry.targetPath !== entry.path;
   projectDiffFileTitle.textContent = filePath;
   projectDiffFileTitle.title = filePath;
+  const renamedSuffix = renamed ? tr(' · 源自 {0}', [entry.targetPath]) : '';
   projectDiffFileMeta.textContent = entry
-    ? `${getProjectDiffStatusLabel(entry.status)}${renamed ? ` · 源自 ${entry.targetPath}` : ''}`
+    ? `${getProjectDiffStatusLabel(entry.status)}${renamedSuffix}`
     : '';
   setProjectDiffSideLabel(
     projectDiffSideCurrent,
-    `当前分支 · ${overview.currentBranch || 'HEAD'} · ${filePath}`,
+    tr('当前分支 · {0} · {1}', [overview.currentBranch || 'HEAD', filePath]),
   );
   setProjectDiffSideLabel(
     projectDiffSideTarget,
-    `目标分支 · ${overview.targetBranch} · ${entry?.targetPath || filePath}`,
+    tr('目标分支 · {0} · {1}', [overview.targetBranch, entry?.targetPath || filePath]),
   );
   renderProjectDiffFiles();
   disposeProjectDiffModels();
@@ -2836,8 +2900,8 @@ function formatReaderIndexProgress(progress) {
   const total = Number(data.total) || 0;
   const processed = Number(data.processed) || 0;
   const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : null;
-  const suffix = data.truncated ? ' · 已截断' : '';
-  return { percent, text: `正在解析 ${processed}/${total}${suffix}` };
+  const suffix = data.truncated ? ` ${tr('· 已截断')}` : '';
+  return { percent, text: tr('正在解析 {0}/{1}{2}', [processed, total, suffix]) };
 }
 
 function compareReaderPosition(rowA, columnA, rowB, columnB) {
@@ -4419,7 +4483,7 @@ function handleTerminalData(payload) {
   session.terminal.write(payload.data);
 }
 
-// 终端进程退出后标记对应会话不可用，在激活会话时提示可重启并更新标签状态。
+// 终端进程退出后标记对应会话不可用，按当前界面语言写入退出提示并按需更新标签状态。
 // 输入：payload { id, exitCode, signal }；输出：无。
 function handleTerminalExit(payload) {
   const session = terminalSessions.find((item) => item.id === payload?.id);
@@ -4428,10 +4492,9 @@ function handleTerminalExit(payload) {
   session.ready = false;
   session.pending = false;
   const code = Number.isInteger(payload?.exitCode) ? payload.exitCode : null;
-  const suffix = code === null ? '' : `，退出码 ${code}`;
-  session.terminal.write(
-    `\r\n\x1b[2m[终端进程已退出${suffix}，点击“重启”可重新打开]\x1b[0m\r\n`,
-  );
+  const suffix = code === null ? '' : tr('，退出码 {0}', [code]);
+  const notice = tr('[终端进程已退出{0}，点击“重启”可重新打开]', [suffix]);
+  session.terminal.write(`\r\n\x1b[2m${notice}\x1b[0m\r\n`);
   renderWorkspaceTerminalTabs();
   if (session.id === activeTerminalId) {
     setTerminalStatus('终端进程已退出，点击“重启”可重新打开。');
@@ -4699,6 +4762,10 @@ async function initializeNavigationState() {
   }
   navigationStateLoaded = true;
   await refreshSpaces();
+  if (openWelcomeOnStartup) {
+    document.title = 'WhyWeave';
+    return;
+  }
   const lastSpaceDirectoryName = navigationState?.lastSpaceDirectoryName;
   if (typeof lastSpaceDirectoryName !== 'string' || !lastSpaceDirectoryName) return;
   const opened = await openSpace(lastSpaceDirectoryName);
@@ -4712,6 +4779,8 @@ async function initializeNavigationState() {
 async function renderSpaceView(space) {
   const restoreToken = ++navigationRestoreToken;
   isRestoringNavigation = true;
+  hasEnteredSpaceInWindow = true;
+  document.title = `${space.name} - WhyWeave`;
   try {
     window.location.hash = '';
     readerExplorerName.textContent = space.name;
@@ -4742,6 +4811,7 @@ function showWelcomeView() {
   flushNavigationStateSave();
   spaceView.hidden = true;
   welcomeView.hidden = false;
+  document.title = 'WhyWeave';
   resetWorkspaceTerminal();
   window.location.hash = '';
   window.scrollTo(0, 0);
@@ -4756,6 +4826,10 @@ function closeAllSpacesView() {
 
 function joinToolNames(names) {
   if (names.length <= 1) return names[0] || '';
+  if (activeLanguage === 'en') {
+    if (names.length === 2) return `${names[0]} and ${names[1]}`;
+    return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  }
   if (names.length === 2) return `${names[0]} 和 ${names[1]}`;
   return `${names.slice(0, -1).join('、')} 和 ${names.at(-1)}`;
 }
@@ -4763,7 +4837,7 @@ function joinToolNames(names) {
 function getToolKindLabel(tool) {
   const labels = [];
   if (tool.kinds.includes('ide')) labels.push('IDE');
-  if (tool.kinds.includes('cli')) labels.push('命令行');
+  if (tool.kinds.includes('cli')) labels.push(tr('命令行'));
   return labels.join(' · ');
 }
 
@@ -4792,7 +4866,7 @@ function createHookToolRow(tool) {
   const name = document.createElement('strong');
   name.textContent = tool.name;
   const meta = document.createElement('span');
-  meta.textContent = `${getToolKindLabel(tool)} · 全局配置 ${tool.configDisplayPath}`;
+  meta.textContent = tr('{0} · 全局配置 {1}', [getToolKindLabel(tool), tool.configDisplayPath]);
   copy.append(name, meta);
 
   const state = document.createElement('span');
@@ -4875,6 +4949,88 @@ async function loadHookSettingsPanel() {
   renderHookToolList();
 }
 
+function getLanguageDisplayName(language) {
+  return language === 'zh' ? tr('简体中文') : 'English';
+}
+
+function showLanguageSettingsStatus(message, isError = false) {
+  languageSettingsStatus.textContent = message;
+  languageSettingsStatus.classList.toggle('is-error', isError);
+  languageSettingsStatus.hidden = !message;
+}
+
+// 同步语言设置面板的单选状态、系统语言提示和重启按钮可用性。
+// 输入：result 主进程返回的语言设置状态；输出：无。
+function applyLanguageSettingsSelection(result) {
+  const preference = ['system', 'zh', 'en'].includes(result?.preference)
+    ? result.preference
+    : 'system';
+  languagePreferenceInputs.forEach((input) => {
+    input.checked = input.value === preference;
+  });
+  const systemLanguage = result?.systemLanguage === 'zh' ? 'zh' : 'en';
+  const currentLanguage = result?.currentLanguage === 'zh' ? 'zh' : 'en';
+  languageSystemHint.textContent = `${tr('当前界面语言：{0}', [getLanguageDisplayName(currentLanguage)])} · ${tr('当前系统语言：{0}', [getLanguageDisplayName(systemLanguage)])}`;
+  languageSettingsState = result || null;
+}
+
+// 加载语言设置面板并显示当前偏好、系统语言和运行时语言。
+// 输入：无；输出：加载完成后的 Promise。
+async function loadLanguageSettingsPanel() {
+  languageSettingsSaving = false;
+  showLanguageSettingsStatus('');
+  languagePreferenceInputs.forEach((input) => { input.disabled = true; });
+  languageSettingsRestart.disabled = true;
+  try {
+    const result = await window.whyWeave.getLanguageSettings();
+    if (!result?.ok) {
+      showLanguageSettingsStatus(result?.message || '读取语言设置失败，请重试。', true);
+      return;
+    }
+    applyLanguageSettingsSelection(result);
+    languageSettingsRestart.disabled = true;
+  } catch {
+    showLanguageSettingsStatus('读取语言设置失败，请重试。', true);
+  } finally {
+    languagePreferenceInputs.forEach((input) => { input.disabled = false; });
+  }
+}
+
+// 保存语言偏好并提示是否需要重启；保存成功后按结果启用重启按钮。
+// 输入：preference 'system'、'zh' 或 'en'；输出：保存完成后的 Promise。
+async function saveLanguagePreference(preference) {
+  if (languageSettingsSaving) return;
+  languageSettingsSaving = true;
+  languagePreferenceInputs.forEach((input) => { input.disabled = true; });
+  languageSettingsRestart.disabled = true;
+  showLanguageSettingsStatus('正在保存语言设置…');
+  try {
+    const result = await window.whyWeave.saveLanguagePreference(preference);
+    if (!result?.ok) {
+      if (languageSettingsState) applyLanguageSettingsSelection(languageSettingsState);
+      showLanguageSettingsStatus(result?.message || '保存语言设置失败，请重试。', true);
+      return;
+    }
+    applyLanguageSettingsSelection(result);
+    languageSettingsRestart.disabled = !result.restartRequired;
+    showLanguageSettingsStatus(
+      result.restartRequired ? '已保存，重启 WhyWeave 后生效。' : '已保存，无需重启。',
+    );
+  } catch {
+    if (languageSettingsState) applyLanguageSettingsSelection(languageSettingsState);
+    showLanguageSettingsStatus('保存语言设置失败，请重试。', true);
+  } finally {
+    languageSettingsSaving = false;
+    languagePreferenceInputs.forEach((input) => { input.disabled = false; });
+  }
+}
+
+function restartApplicationForLanguage() {
+  languageSettingsRestart.disabled = true;
+  showLanguageSettingsStatus('正在重启…');
+  window.whyWeave.relaunchApp();
+}
+
 function showLlmSettingsStatus(message, isError = false) {
   llmSettingsStatus.textContent = message;
   llmSettingsStatus.classList.toggle('is-error', isError);
@@ -4934,9 +5090,9 @@ async function loadLlmSettingsPanel() {
 }
 
 // 切换设置弹窗内的分类标签与面板，并加载对应配置数据。
-// 输入：分类标识 'ai' 或 'hook'；输出：加载完成后的 Promise。
+// 输入：分类标识 'ai'、'hook' 或 'language'；输出：加载完成后的 Promise。
 async function activateSettingsSection(section) {
-  const next = section === 'hook' ? 'hook' : 'ai';
+  const next = ['ai', 'hook', 'language'].includes(section) ? section : 'ai';
   settingsNavItems.forEach((item) => {
     const active = item.dataset.settingsSection === next;
     item.classList.toggle('active', active);
@@ -4944,17 +5100,20 @@ async function activateSettingsSection(section) {
   });
   settingsPanelAi.hidden = next !== 'ai';
   settingsPanelHook.hidden = next !== 'hook';
+  settingsPanelLanguage.hidden = next !== 'language';
   if (next === 'ai') {
     await loadLlmSettingsPanel();
-  } else {
+  } else if (next === 'hook') {
     await loadHookSettingsPanel();
+  } else {
+    await loadLanguageSettingsPanel();
   }
 }
 
 // 打开设置弹窗并定位到指定分类。
-// 输入：可选分类标识 'ai' 或 'hook'，默认 'ai'；输出：完整加载后的 Promise。
+// 输入：可选分类标识 'ai'、'hook' 或 'language'，默认 'ai'；输出：完整加载后的 Promise。
 async function openSettingsModal(section = 'ai') {
-  const next = section === 'hook' ? 'hook' : 'ai';
+  const next = ['ai', 'hook', 'language'].includes(section) ? section : 'ai';
   settingsModal.hidden = false;
   settingsNavItems.find((item) => item.dataset.settingsSection === next)?.focus();
   await activateSettingsSection(next);
@@ -5312,6 +5471,13 @@ llmClearKeyInput.addEventListener('change', () => {
   llmApiKeyInput.disabled = llmClearKeyInput.checked;
   if (llmClearKeyInput.checked) llmApiKeyInput.value = '';
 });
+languagePreferenceInputs.forEach((input) => {
+  input.addEventListener('change', () => {
+    if (input.checked) void saveLanguagePreference(input.value);
+  });
+});
+languageSettingsClose.addEventListener('click', closeSettingsModal);
+languageSettingsRestart.addEventListener('click', restartApplicationForLanguage);
 // 打开弹窗时重置搜索或 Hook 选择，并聚焦主要操作区域。
 window.addEventListener('hashchange', () => {
   if (window.location.hash === '#all-spaces') {
@@ -5584,7 +5750,9 @@ if (typeof window.whyWeave.onTerminalExit === 'function') {
   window.whyWeave.onTerminalExit(handleTerminalExit);
 }
 window.addEventListener('beforeunload', () => {
-  flushNavigationStateSave();
+  if (!openWelcomeOnStartup || hasEnteredSpaceInWindow) {
+    flushNavigationStateSave();
+  }
   for (const session of terminalSessions) {
     try {
       window.whyWeave?.disposeTerminal?.({ id: session.id });

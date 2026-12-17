@@ -45,6 +45,8 @@
       "hook-onboarding.js",
       "capture-reader.js",
       "navigation-state.js",
+      "language.js",
+      "i18n.js",
       "project-diff.js",
       "record-confirmations.js",
       "record-views.js",
