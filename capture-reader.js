@@ -15,6 +15,7 @@ const STOP_GROUP_WINDOW_MS = 5 * 60 * 1000;
 const TITLE_LIMIT = 140;
 const JSON_FENCE_ALL_PATTERN = /```json\s*\r?\n?([\s\S]*?)```/gi;
 const SNAPSHOT_ID_PATTERN = /^[0-9a-f][0-9a-f-]{7,63}$/i;
+const COMMIT_ACTION_PATTERN = /(?:\bgit\s+(?:commit|push)\b|(?:请|帮我|帮忙)(?:一下)?(?:提交|推送)|(?:提交|推送)(?:一下)?(?:代码|改动|更改|变更)|已(?:提交|推送)|\bcommitted\b|\bcommit\s+(?:changes|code)\b)/i;
 
 // 统一路径用于匹配：解析为绝对路径、去掉末尾分隔符，Windows 下忽略大小写。
 function normalizePathKey(value) {
@@ -177,6 +178,27 @@ function parseAuthorNote(message) {
     decisions: decisionItems,
     codeRefs,
   };
+}
+
+// 从最终回复中移除 WhyWeave 作者说明结构化块，避免推断证据重复包含自述并干扰模型判断。
+function stripAuthorNoteText(message) {
+  if (typeof message !== 'string') return '';
+  let text = message.replace(JSON_FENCE_ALL_PATTERN, (block, body) => {
+    try {
+      const note = JSON.parse(body);
+      if (note && note.kind === 'whyweave_author_note') return '';
+    } catch {
+      // 非合法 JSON 的代码块保持原样。
+    }
+    return block;
+  });
+  const headingIndex = text.lastIndexOf(AUTHOR_NOTE_HEADING);
+  if (headingIndex >= 0) {
+    const lineStart = text.lastIndexOf('\n', headingIndex) + 1;
+    const prefix = text.slice(lineStart, headingIndex);
+    text = text.slice(0, /^[ \t]*#{0,6}[ \t]*$/.test(prefix) ? lineStart : headingIndex);
+  }
+  return text.trim();
 }
 
 // 读取快照清单，汇总变更文件列表；快照缺失或损坏时返回 null。
@@ -439,7 +461,131 @@ function applyStopRecordGroups(entries) {
   }
 }
 
-// 读取指定项目空间的全部编码记录：每个 Stop 一条，未完成的会话按会话保留最新一条输入。
+// 判断无文件变更的记录是否表现为提交动作：标题、用户输入或回复首行命中提交指令。
+function looksLikeCommitAction(record) {
+  const text = [
+    record.title,
+    record.userPrompt,
+    firstMeaningfulLine(record.lastReply),
+  ].filter(Boolean).join('\n');
+  return COMMIT_ACTION_PATTERN.test(text);
+}
+
+// 生成记录在会话时间线中的归属键；缺少会话标识时按单条记录独立处理。
+function getTimelineSessionKey(record) {
+  return record.sessionId ? `${record.client || 'unknown'}|${record.sessionId}` : `record:${record.id}`;
+}
+
+// 按时间线为记录分类：有文件变更为实现，无文件但 HEAD 变化或命中提交指令为提交，其余为讨论；
+// 同轮多仓库分组中没有文件变更的空记录标记为 empty，避免误并入后续实现。
+function classifyChangeRecords(sortedRecords) {
+  const byId = new Map(sortedRecords.map((record) => [record.id, record]));
+  const groupHasFileChanges = new Map();
+  for (const record of sortedRecords) {
+    const groupIds = Array.isArray(record.groupRecordIds) ? record.groupRecordIds : [record.id];
+    const hasChanges = groupIds.some((id) => {
+      const member = byId.get(id);
+      return Array.isArray(member?.files) && member.files.length > 0;
+    });
+    groupHasFileChanges.set(record.id, hasChanges);
+  }
+
+  const lastHeads = new Map();
+  for (const record of sortedRecords) {
+    const sessionKey = getTimelineSessionKey(record);
+    let headChanged = false;
+    for (const repository of record.repositories || []) {
+      if (!repository?.path || !repository.headSha) continue;
+      const key = `${sessionKey}|${repository.path}`;
+      const previous = lastHeads.get(key);
+      if (previous && previous !== repository.headSha) headChanged = true;
+      lastHeads.set(key, repository.headSha);
+    }
+
+    record.hasFileChanges = Array.isArray(record.files) && record.files.length > 0;
+    if (record.hasFileChanges) {
+      record.recordType = 'implementation';
+    } else if (record.kind === 'prompt') {
+      record.recordType = 'discussion';
+    } else if (Array.isArray(record.groupRecordIds)
+      && record.groupRecordIds.length > 1
+      && groupHasFileChanges.get(record.id)) {
+      record.recordType = 'empty';
+    } else if (headChanged || looksLikeCommitAction(record)) {
+      record.recordType = 'commit';
+    } else {
+      record.recordType = 'discussion';
+    }
+  }
+  return sortedRecords;
+}
+
+// 按会话时间线合并记录：讨论挂到下一个实现记录的上下文，提交挂到前一个实现记录，
+// 仅返回有代码变更的实现记录并重新计算分组与作者说明统计。
+function organizeChangeRecords(allRecords) {
+  const sorted = classifyChangeRecords([...allRecords].sort((left, right) => {
+    const diff = Date.parse(left.capturedAt) - Date.parse(right.capturedAt);
+    return Number.isFinite(diff) && diff !== 0 ? diff : String(left.id).localeCompare(String(right.id));
+  }));
+  const pendingBySession = new Map();
+  const lastImplementationBySession = new Map();
+  const visible = [];
+  for (const record of sorted) {
+    const sessionKey = getTimelineSessionKey(record);
+    if (record.recordType === 'implementation') {
+      const pending = pendingBySession.get(sessionKey) || [];
+      record.discussionRecordIds = pending.map((item) => item.id);
+      record.discussionCount = pending.length;
+      record.commitRecordIds = [];
+      record.commitCount = 0;
+      pendingBySession.delete(sessionKey);
+      visible.push(record);
+      lastImplementationBySession.set(sessionKey, record);
+    } else if (record.recordType === 'commit') {
+      const target = lastImplementationBySession.get(sessionKey);
+      if (target) {
+        target.commitRecordIds.push(record.id);
+        target.commitCount = target.commitRecordIds.length;
+      }
+    } else if (record.recordType === 'discussion') {
+      if (!pendingBySession.has(sessionKey)) pendingBySession.set(sessionKey, []);
+      pendingBySession.get(sessionKey).push(record);
+    }
+  }
+
+  const visibleById = new Map(visible.map((record) => [record.id, record]));
+  const visibleIds = new Set(visibleById.keys());
+  for (const record of visible) {
+    const groupIds = (Array.isArray(record.groupRecordIds) ? record.groupRecordIds : [])
+      .filter((id) => visibleIds.has(id));
+    if (!groupIds.includes(record.id)) groupIds.push(record.id);
+    record.groupRecordIds = groupIds;
+  }
+  for (const record of visible) {
+    const groupRecords = record.groupRecordIds.map((id) => visibleById.get(id)).filter(Boolean);
+    const discussionIds = [...new Set(groupRecords.flatMap((item) => item.discussionRecordIds || []))];
+    const commitIds = [...new Set(groupRecords.flatMap((item) => item.commitRecordIds || []))];
+    for (const item of groupRecords) {
+      item.discussionRecordIds = discussionIds;
+      item.discussionCount = discussionIds.length;
+      item.commitRecordIds = commitIds;
+      item.commitCount = commitIds.length;
+    }
+  }
+  visible.sort((left, right) => String(right.capturedAt ?? '').localeCompare(String(left.capturedAt ?? '')));
+  const author = visible.filter((record) => record.status === 'author').length;
+  return {
+    records: visible,
+    counts: {
+      total: visible.length,
+      author,
+      missing: visible.length - author,
+      hidden: sorted.length - visible.length,
+    },
+  };
+}
+
+// 读取指定项目空间的全部编码记录：按会话归并讨论与提交后，只返回有代码变更的实现记录。
 async function listSpaceChangeRecords(captureV1Directory, space) {
   const spaceRepositories = new Map();
   for (const [index, repository] of space.repositories.entries()) {
@@ -520,12 +666,11 @@ async function listSpaceChangeRecords(captureV1Directory, space) {
     records.push(record);
   }
 
-  records.sort((left, right) => String(right.capturedAt ?? '').localeCompare(String(left.capturedAt ?? '')));
-  const author = records.filter((record) => record.status === 'author').length;
+  const organized = organizeChangeRecords(records);
   return {
     ok: true,
-    records,
-    counts: { total: records.length, author, missing: records.length - author },
+    records: organized.records,
+    counts: organized.counts,
   };
 }
 
@@ -788,4 +933,4 @@ async function readCapturedChangeCode(
   };
 }
 
-module.exports = { listSpaceChangeRecords, readCapturedChangeCode };
+module.exports = { listSpaceChangeRecords, readCapturedChangeCode, stripAuthorNoteText };

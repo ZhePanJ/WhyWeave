@@ -10,6 +10,7 @@ const { listSpaceChangeRecords, readCapturedChangeCode } = require('./capture-re
 const { listRecordConfirmations, confirmRecord } = require('./record-confirmations');
 const { listRecordViews, markRecordViewed } = require('./record-views');
 const { getRepositoryDiffOverview, readRepositoryDiffFile } = require('./project-diff');
+const { readNavigationState, saveNavigationState } = require('./navigation-state');
 const {
   getInferenceState,
   generateInferenceState,
@@ -22,6 +23,9 @@ const {
   saveInferenceConfig,
   testInferenceConnection,
 } = require('./inference/provider');
+const { IndexService } = require('./code-index/service');
+const { createIndexHandlers } = require('./code-index/ipc');
+const { registerTerminalIpc, disposeAllTerminals } = require('./terminal/service');
 
 app.setName('WhyWeave');
 
@@ -168,6 +172,30 @@ async function pickGitRepository(event) {
   }
 }
 
+/**
+ * 项目加入项目空间后在后台触发各仓库索引，不阻塞空间创建响应。
+ * 输入：项目空间内的仓库数组；输出：无。
+ */
+function scheduleRepositoryIndexing(repositories) {
+  if (!Array.isArray(repositories) || repositories.length === 0) return;
+  setImmediate(() => {
+    let service;
+    try {
+      service = getIndexService();
+    } catch {
+      return;
+    }
+    for (const repository of repositories) {
+      if (!repository || typeof repository.path !== 'string') continue;
+      try {
+        void service.startIndex(repository.path).catch(() => {});
+      } catch {
+        // 单个仓库无法启动索引时不影响其他仓库与项目空间使用。
+      }
+    }
+  });
+}
+
 async function createProjectSpace(payload) {
   const validatedName = validateSpaceName(payload?.name);
   if (validatedName.error) return { ok: false, message: validatedName.error };
@@ -231,6 +259,7 @@ async function createProjectSpace(payload) {
       mode: 0o600,
     });
     await fsPromises.rename(temporaryPath, metadataPath);
+    scheduleRepositoryIndexing(repositories);
 
     return {
       ok: true,
@@ -805,10 +834,81 @@ ipcMain.handle('inferences:config:test', async (_event, payload) => (
   testInferenceConnection(app.getPath('userData'), payload || {})
 ));
 
+let indexServiceInstance = null;
+let indexEvictionTimer = null;
+const INDEX_EVICTION_INTERVAL_MS = 10 * 60 * 1000;
+
+function getIndexService() {
+  if (!indexServiceInstance) {
+    const appPath = app.getAppPath();
+    const unpackedRoot = appPath.includes('app.asar')
+      ? appPath.replace(/app\.asar(?=$|[\\/])/, 'app.asar.unpacked')
+      : appPath;
+    indexServiceInstance = new IndexService({
+      baseDir: path.join(app.getPath('userData'), 'code-index', 'v1'),
+      appPath,
+      workerPath: path.join(unpackedRoot, 'code-index', 'parser', 'worker.js'),
+    });
+    if (!indexEvictionTimer) {
+      indexEvictionTimer = setInterval(() => {
+        if (indexServiceInstance && !indexServiceInstance.shuttingDown) {
+          void indexServiceInstance.runEviction().catch(() => {});
+        }
+      }, INDEX_EVICTION_INTERVAL_MS);
+      if (typeof indexEvictionTimer.unref === 'function') {
+        indexEvictionTimer.unref();
+      }
+    }
+  }
+  return indexServiceInstance;
+}
+
+async function resolveSpaceRepositoryRoot(directoryName, repositoryIndex) {
+  if (!isSafeSpaceDirectoryName(directoryName)) return null;
+  const metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+  const repository = metadata.repositories[repositoryIndex];
+  return repository && typeof repository.path === 'string' ? repository.path : null;
+}
+
+async function resolveSpaceRoots(directoryName) {
+  if (!isSafeSpaceDirectoryName(directoryName)) return null;
+  try {
+    const metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+    return metadata.repositories
+      .map((repository) => (repository && typeof repository.path === 'string' ? repository.path : null))
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+const indexHandlers = createIndexHandlers({
+  service: getIndexService,
+  resolveSpaceRepository: resolveSpaceRepositoryRoot,
+  resolveSpaceRoots,
+});
+for (const [channel, handler] of Object.entries(indexHandlers)) {
+  ipcMain.handle(channel, (_event, payload) => handler(payload));
+}
+
+registerTerminalIpc({
+  ipcMain,
+  getSpacesDirectory,
+  readSpaceMetadata,
+  isSafeSpaceDirectoryName,
+});
+
 ipcMain.handle('spaces:pick-repository', pickGitRepository);
 ipcMain.handle('spaces:create', (_event, payload) => createProjectSpace(payload));
 ipcMain.handle('spaces:list', () => listProjectSpaces());
 ipcMain.handle('spaces:open', (_event, directoryName) => openProjectSpace(directoryName));
+ipcMain.handle('navigation:get', async () => ({
+  ok: true,
+  state: await readNavigationState(app.getPath('userData')),
+}));
+ipcMain.on('navigation:save', (_event, payload) => {
+  void saveNavigationState(app.getPath('userData'), payload).catch(() => {});
+});
 ipcMain.handle('spaces:remove', (event, payload) => (
   removeProjectSpace(event, payload?.directoryName, payload?.name)
 ));
@@ -835,6 +935,10 @@ let windowStateSaveTimer = null;
 function installApplicationMenu() {
   if (process.platform !== 'darwin') return;
 
+  const openSettings = () => {
+    const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    target?.webContents.send('settings:open', {});
+  };
   const template = [
     {
       label: 'WhyWeave',
@@ -842,16 +946,9 @@ function installApplicationMenu() {
         { role: 'about', label: 'About WhyWeave' },
         { type: 'separator' },
         {
-          label: '设置',
-          submenu: [
-            {
-              label: '配置 AI 编码工具 Hook…',
-              click: () => {
-                const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
-                target?.webContents.send('hooks:open-settings');
-              },
-            },
-          ],
+          label: '设置…',
+          accelerator: 'CmdOrCtrl+,',
+          click: () => openSettings(),
         },
         { type: 'separator' },
         { role: 'services', submenu: [] },
@@ -1104,5 +1201,25 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  app.quit();
+});
+
+let indexShutdownPromise = null;
+app.on('before-quit', (event) => {
+  disposeAllTerminals();
+  if (indexEvictionTimer) {
+    clearInterval(indexEvictionTimer);
+    indexEvictionTimer = null;
+  }
+  if (!indexServiceInstance) return;
+  if (!indexShutdownPromise) {
+    event.preventDefault();
+    const service = indexServiceInstance;
+    indexShutdownPromise = service.shutdown()
+      .catch(() => {})
+      .finally(() => {
+        indexServiceInstance = null;
+        app.quit();
+      });
+  }
 });

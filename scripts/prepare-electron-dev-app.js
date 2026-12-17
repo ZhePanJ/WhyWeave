@@ -5,6 +5,19 @@ const path = require('node:path');
 const APP_NAME = 'WhyWeave';
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy';
 
+// 用应用图标覆盖开发包内默认的 Electron 图标，避免退出阶段 Dock 回退显示默认图标。
+// 输入：WhyWeave.app 包路径；输出：无，源图标存在且需要更新时覆盖包内 electron.icns。
+function ensureBundleIcon(namedBundle) {
+  const source = path.join(__dirname, '..', 'build', 'icon.icns');
+  const target = path.join(namedBundle, 'Contents', 'Resources', 'electron.icns');
+  if (!fs.existsSync(source) || !fs.existsSync(path.dirname(target))) return;
+  const sourceStat = fs.statSync(source);
+  const targetStat = fs.existsSync(target) ? fs.statSync(target) : null;
+  if (!targetStat || targetStat.size !== sourceStat.size || targetStat.mtimeMs < sourceStat.mtimeMs) {
+    fs.copyFileSync(source, target);
+  }
+}
+
 // 创建或复用指向 Electron.app 克隆的 WhyWeave.app 开发包，返回包内 Info.plist 路径。
 function ensureNamedBundle(distDirectory) {
   const sourceBundle = path.join(distDirectory, 'Electron.app');
@@ -21,6 +34,7 @@ function ensureNamedBundle(distDirectory) {
       execFileSync('cp', ['-R', sourceBundle, namedBundle]);
     }
   }
+  ensureBundleIcon(namedBundle);
   return path.join(namedBundle, 'Contents', 'Info.plist');
 }
 

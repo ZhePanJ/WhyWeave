@@ -1,0 +1,290 @@
+// 创建时间：2026-12-17
+// 创建者：pj
+// 作用：管理集成终端伪终端会话，解析默认 shell 与项目空间第一个仓库根目录，并通过 IPC 收发输入输出。
+
+const fs = require('node:fs');
+const fsPromises = require('node:fs/promises');
+const path = require('node:path');
+
+const sessions = new Map();
+const trackedSenders = new WeakSet();
+const TERMINAL_SESSION_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
+const MAX_COLS = 500;
+const MAX_ROWS = 200;
+
+let ptyModule = null;
+
+// 确保 macOS/Linux 下 node-pty 的 spawn-helper 具有执行权限，并返回 node-pty 模块。
+// 输入：无；输出：node-pty 模块对象。
+function loadNodePty() {
+  if (ptyModule) return ptyModule;
+  const ptyRoot = path.dirname(require.resolve('node-pty/package.json'))
+    .replace('app.asar', 'app.asar.unpacked');
+  if (process.platform !== 'win32') {
+    const helperDirs = [
+      path.join(ptyRoot, 'build', 'Release'),
+      path.join(ptyRoot, 'prebuilds', `${process.platform}-${process.arch}`),
+    ];
+    for (const dir of helperDirs) {
+      const helperPath = path.join(dir, 'spawn-helper');
+      try {
+        fs.chmodSync(helperPath, 0o755);
+      } catch {
+        // 当前目录没有预编译 helper 时忽略，由 node-pty 自行加载可用构建。
+      }
+    }
+  }
+  ptyModule = require('node-pty');
+  return ptyModule;
+}
+
+// 解析当前平台默认终端 shell 与参数：Windows 使用 PowerShell，macOS/Linux 使用用户默认 shell。
+// 输入：platform 平台标识与 env 环境变量；输出：{ file, args, label }。
+function resolveTerminalShell(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    const systemRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+    const builtIn = path.win32.join(
+      systemRoot,
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    const file = fs.existsSync(builtIn) ? builtIn : 'powershell.exe';
+    return { file, args: ['-NoLogo'], label: 'PowerShell' };
+  }
+  const fallback = platform === 'darwin' ? '/bin/zsh' : '/bin/bash';
+  const file = typeof env.SHELL === 'string' && env.SHELL.trim()
+    ? env.SHELL.trim()
+    : fallback;
+  return { file, args: ['-l'], label: path.basename(file) || 'shell' };
+}
+
+// 从项目空间元数据中解析指定仓库根目录（默认第一个项目），并校验该目录存在且为文件夹。
+// 输入：空间目录名、仓库索引与主进程提供的空间读取回调；输出：{ ok, cwd, repositoryName, repositoryIndex } 或错误信息。
+async function resolveTerminalWorkingDirectory(spaceDirectoryName, repositoryIndex, dependencies) {
+  const {
+    getSpacesDirectory,
+    readSpaceMetadata,
+    isSafeSpaceDirectoryName,
+  } = dependencies;
+  if (!isSafeSpaceDirectoryName(spaceDirectoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) {
+    return { ok: false, message: '项目仓库无效。' };
+  }
+  let metadata;
+  try {
+    metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), spaceDirectoryName));
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+  const repository = Array.isArray(metadata.repositories) ? metadata.repositories[repositoryIndex] : null;
+  if (!repository || typeof repository.path !== 'string' || !repository.path.trim()) {
+    return { ok: false, message: '当前项目空间没有对应的项目仓库，无法打开终端。' };
+  }
+  const cwd = path.resolve(repository.path);
+  try {
+    const stat = await fsPromises.stat(cwd);
+    if (!stat.isDirectory()) {
+      return { ok: false, message: `项目仓库不是目录：${cwd}` };
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return { ok: false, message: `项目仓库目录不存在：${cwd}` };
+    }
+    return { ok: false, message: `无法访问项目仓库目录：${error.message}` };
+  }
+  return {
+    ok: true,
+    cwd,
+    repositoryIndex,
+    repositoryName: typeof repository.name === 'string' ? repository.name : path.basename(cwd),
+  };
+}
+
+// 将列数或行数限制在可用范围内，非法值回退到默认值。
+// 输入：value 原始值、min/max 边界与 fallback 默认值；输出：整数尺寸。
+function normalizeDimension(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isInteger(number)) return fallback;
+  return Math.min(max, Math.max(min, number));
+}
+
+// 向渲染进程发送终端事件，渲染进程已销毁时忽略。
+// 输入：sender 为 webContents，channel 事件名，payload 数据；输出：无。
+function sendToRenderer(sender, channel, payload) {
+  if (!sender || (typeof sender.isDestroyed === 'function' && sender.isDestroyed())) return;
+  sender.send(channel, payload);
+}
+
+// 校验会话标识格式是否合法，防止任意字符串进入会话表。
+// 输入：id 会话标识；输出：布尔值。
+function isValidSessionId(id) {
+  return typeof id === 'string' && TERMINAL_SESSION_ID_PATTERN.test(id);
+}
+
+// 仅返回属于指定渲染进程的会话，避免其他窗口读写或关闭不属于自己的终端。
+// 输入：sender 为 webContents，id 会话标识；输出：会话对象或 null。
+function getOwnedSession(sender, id) {
+  if (!isValidSessionId(id)) return null;
+  const session = sessions.get(id);
+  return session && session.sender === sender ? session : null;
+}
+
+// 终止并移除单个终端会话，不存在时返回 false。
+// 输入：id 会话标识；输出：布尔值表示是否找到会话。
+function disposeTerminalSession(id) {
+  const session = sessions.get(id);
+  if (!session) return false;
+  sessions.delete(id);
+  try {
+    session.pty.kill();
+  } catch {
+    // 进程可能已自行退出，忽略终止错误。
+  }
+  return true;
+}
+
+// 当渲染进程销毁时终止其创建的全部终端会话。
+// 输入：sender 对应 webContents；输出：无。
+function disposeSessionsForSender(sender) {
+  for (const [id, session] of sessions) {
+    if (session.sender === sender) disposeTerminalSession(id);
+  }
+}
+
+// 记录渲染进程并在其销毁时清理终端，避免重复挂载监听器。
+// 输入：sender 对应 webContents；输出：无。
+function trackSender(sender) {
+  if (!sender || trackedSenders.has(sender)) return;
+  trackedSenders.add(sender);
+  sender.once('destroyed', () => disposeSessionsForSender(sender));
+}
+
+// 组装终端进程环境变量，补充常见终端变量并移除可能影响 shell 启动的 Electron 标记。
+// 输入：无；输出：字符串键值环境变量对象。
+function buildTerminalEnv() {
+  const env = {
+    ...process.env,
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+    TERM_PROGRAM: 'WhyWeave',
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+// 创建终端会话并绑定数据/退出事件；创建失败时返回错误信息而不抛出。
+// 输入：sender、payload { sessionId, spaceDirectoryName, repositoryIndex, cols, rows } 与空间读取依赖；输出：创建结果。
+async function createTerminalSession(sender, payload, dependencies) {
+  const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+  if (!isValidSessionId(sessionId)) {
+    return { ok: false, message: '终端会话标识无效。' };
+  }
+  if (sessions.has(sessionId)) {
+    return { ok: false, message: '终端会话已存在，请重试。' };
+  }
+  const repositoryIndex = payload?.repositoryIndex === undefined ? 0 : payload.repositoryIndex;
+  const resolved = await resolveTerminalWorkingDirectory(
+    payload?.spaceDirectoryName,
+    repositoryIndex,
+    dependencies,
+  );
+  if (!resolved.ok) return resolved;
+
+  const shell = resolveTerminalShell();
+  const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
+  const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
+  let ptyProcess;
+  try {
+    const pty = loadNodePty();
+    ptyProcess = pty.spawn(shell.file, shell.args, {
+      name: 'xterm-256color',
+      cols,
+      rows,
+      cwd: resolved.cwd,
+      env: buildTerminalEnv(),
+    });
+  } catch (error) {
+    return { ok: false, message: `无法启动终端：${error.message}` };
+  }
+
+  trackSender(sender);
+  const session = {
+    id: sessionId,
+    pty: ptyProcess,
+    sender,
+    cwd: resolved.cwd,
+  };
+  sessions.set(sessionId, session);
+  ptyProcess.onData((data) => {
+    if (sessions.get(sessionId) !== session) return;
+    sendToRenderer(sender, 'terminal:data', { id: sessionId, data });
+  });
+  ptyProcess.onExit(({ exitCode, signal }) => {
+    if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+    sendToRenderer(sender, 'terminal:exit', { id: sessionId, exitCode, signal });
+  });
+  return {
+    ok: true,
+    id: sessionId,
+    cwd: resolved.cwd,
+    shell: shell.label,
+    repositoryName: resolved.repositoryName,
+    repositoryIndex: resolved.repositoryIndex,
+  };
+}
+
+// 注册终端相关 IPC：创建会话、写入输入、调整尺寸和释放会话。
+// 输入：ipcMain 与项目空间读取依赖；输出：无。
+function registerTerminalIpc(dependencies) {
+  const { ipcMain } = dependencies;
+
+  ipcMain.handle('terminal:create', (event, payload) => (
+    createTerminalSession(event.sender, payload, dependencies)
+  ));
+
+  ipcMain.on('terminal:write', (event, payload) => {
+    const session = getOwnedSession(event.sender, payload?.id);
+    if (!session || typeof payload?.data !== 'string') return;
+    try {
+      session.pty.write(payload.data);
+    } catch {
+      // 进程退出瞬间的写入失败忽略，由退出事件通知界面。
+    }
+  });
+
+  ipcMain.on('terminal:resize', (event, payload) => {
+    const session = getOwnedSession(event.sender, payload?.id);
+    if (!session) return;
+    const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
+    const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
+    try {
+      session.pty.resize(cols, rows);
+    } catch {
+      // 进程已退出时忽略尺寸调整错误。
+    }
+  });
+
+  ipcMain.on('terminal:dispose', (event, payload) => {
+    const session = getOwnedSession(event.sender, payload?.id);
+    if (session) disposeTerminalSession(session.id);
+  });
+}
+
+// 终止所有终端会话，供应用退出或窗口全关时清理子进程。
+// 输入：无；输出：无。
+function disposeAllTerminals() {
+  for (const id of [...sessions.keys()]) disposeTerminalSession(id);
+}
+
+module.exports = {
+  registerTerminalIpc,
+  disposeAllTerminals,
+  resolveTerminalShell,
+  resolveTerminalWorkingDirectory,
+};

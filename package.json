@@ -6,8 +6,12 @@
   "description": "WhyWeave code change understanding desktop app",
   "main": "main.js",
   "scripts": {
-    "prestart": "node scripts/prepare-electron-dev-app.js",
+    "prestart": "npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
     "start": "electron .",
+    "pretest": "npm run grammars:prepare",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "grammars:prepare": "node scripts/prepare-grammars.js",
+    "grammars:update": "node scripts/update-grammars.js",
     "hook:build": "npm --prefix hook run build",
     "hook:package": "npm --prefix hook run package",
     "package": "node scripts/package-platform.js --platform host --arch host",
@@ -40,6 +44,7 @@
       "assets/**",
       "hook-onboarding.js",
       "capture-reader.js",
+      "navigation-state.js",
       "project-diff.js",
       "record-confirmations.js",
       "record-views.js",
@@ -49,8 +54,20 @@
       "styles.css",
       "package.json",
       "inference/**",
+      "code-index/**",
+      "terminal/**",
       "node_modules/monaco-editor/min/**",
-      "!hook/**"
+      "node_modules/@xterm/xterm/css/xterm.css",
+      "node_modules/@xterm/xterm/lib/xterm.js",
+      "node_modules/@xterm/addon-fit/lib/addon-fit.js",
+      "!hook/**",
+      "!tests/**",
+      "!spec/**",
+      "!tasks/**"
+    ],
+    "asarUnpack": [
+      "code-index/**",
+      "node_modules/node-pty/**"
     ],
     "extraResources": [
       {
@@ -67,6 +84,13 @@
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "monaco-editor": "^0.52.2"
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "monaco-editor": "^0.52.2",
+    "node-pty": "^1.1.0",
+    "tree-sitter-java": "0.23.5",
+    "tree-sitter-javascript": "0.25.0",
+    "tree-sitter-python": "0.25.0",
+    "web-tree-sitter": "0.27.3"
   }
 }

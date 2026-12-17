@@ -88,8 +88,32 @@ function validateEvidenceRefs(rawRefs, allowed) {
   return valid;
 }
 
+// 规范化主推断返回的上下文选择结果：只保留预处理摘要中存在的 record_id，并限制排除原因长度。
+function normalizeContextSelection(raw, allowedIds) {
+  const allowed = new Set(Array.isArray(allowedIds) ? allowedIds : []);
+  const usedRecordIds = [];
+  const excluded = [];
+  if (!raw || typeof raw !== 'object') return { usedRecordIds, excluded };
+  for (const value of Array.isArray(raw.used_summary_ids) ? raw.used_summary_ids : []) {
+    const recordId = typeof value === 'string' ? value.trim() : '';
+    if (allowed.has(recordId) && !usedRecordIds.includes(recordId)) usedRecordIds.push(recordId);
+  }
+  const seenExcluded = new Set();
+  for (const item of Array.isArray(raw.excluded_summaries) ? raw.excluded_summaries : []) {
+    if (!item || typeof item !== 'object') continue;
+    const recordId = typeof item.record_id === 'string' ? item.record_id.trim() : '';
+    if (!allowed.has(recordId) || seenExcluded.has(recordId)) continue;
+    seenExcluded.add(recordId);
+    excluded.push({
+      recordId,
+      reason: clampText(item.reason, 300) || '与当前代码变更无关。',
+    });
+  }
+  return { usedRecordIds, excluded };
+}
+
 // 校验并规范化推断结果：限制条目数量与长度，丢弃缺少有效引用的 decision，输出可供界面安全渲染的数据。
-function validateInferenceResult(content, bundle) {
+function validateInferenceResult(content, bundle, options = {}) {
   const jsonText = extractJsonText(content);
   if (!jsonText) return { ok: false, message: '模型返回的内容不是有效 JSON。' };
   let raw;
@@ -144,7 +168,8 @@ function validateInferenceResult(content, bundle) {
       uncertainties: uncertainties.slice(0, MAX_UNCERTAINTIES),
       confidence: CONFIDENCE_VALUES.has(raw.confidence) ? raw.confidence : 'medium',
     },
+    contextSelection: normalizeContextSelection(raw.context_selection, options.contextSummaryIds),
   };
 }
 
-module.exports = { validateInferenceResult };
+module.exports = { validateInferenceResult, extractJsonText };

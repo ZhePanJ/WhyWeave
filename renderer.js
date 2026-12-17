@@ -115,6 +115,24 @@ const readerEmpty = document.getElementById('reader-empty');
 const readerEditorHost = document.getElementById('reader-editor-host');
 const readerStatusPath = document.getElementById('reader-status-path');
 const readerStatusMeta = document.getElementById('reader-status-meta');
+const readerIndexStatus = document.getElementById('reader-index-status');
+const readerIndexActions = document.getElementById('reader-index-actions');
+const readerIndexCancel = document.getElementById('reader-index-cancel');
+const readerIndexProgress = document.getElementById('reader-index-progress');
+const readerIndexProgressBar = document.getElementById('reader-index-progress-bar');
+const readerIndexProgressText = document.getElementById('reader-index-progress-text');
+const readerIndexNotice = document.getElementById('reader-index-notice');
+const readerIndexPanel = document.getElementById('reader-index-panel');
+const readerDeclarationsSection = document.getElementById('reader-declarations-section');
+const readerDeclarationCount = document.getElementById('reader-declaration-count');
+const readerDeclarations = document.getElementById('reader-declarations');
+const readerReferencesSection = document.getElementById('reader-references-section');
+const readerReferencesTitle = document.getElementById('reader-references-title');
+const readerReferencesSymbol = document.getElementById('reader-references-symbol');
+const readerReferences = document.getElementById('reader-references');
+const readerReferencesBack = document.getElementById('reader-references-back');
+const readerReferencesClose = document.getElementById('reader-references-close');
+const readerSymbolMenu = document.getElementById('reader-symbol-menu');
 const workspaceViewButtons = [...document.querySelectorAll('[data-workspace-view]')];
 const changeRailButton = document.querySelector('.workspace-rail-button[data-workspace-view="change"]');
 const changeRailBadge = document.getElementById('change-rail-badge');
@@ -130,9 +148,11 @@ const hookSetupStatus = document.getElementById('hook-setup-status');
 const hookSetupInstall = document.getElementById('hook-setup-install');
 const hookSetupReinstall = document.getElementById('hook-setup-reinstall');
 const hookSetupLater = document.getElementById('hook-setup-later');
-const closeHookSetupButton = document.getElementById('close-hook-setup');
-const openHookSettingsRailButton = document.getElementById('open-hook-settings-rail');
-const openSettingsRailButton = document.getElementById('open-settings-rail');
+const settingsModal = document.getElementById('settings-modal');
+const settingsModalClose = document.getElementById('settings-modal-close');
+const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
+const settingsPanelAi = document.getElementById('settings-panel-ai');
+const settingsPanelHook = document.getElementById('settings-panel-hook');
 const llmSettingsForm = document.getElementById('llm-settings-form');
 const llmBaseUrlInput = document.getElementById('llm-base-url');
 const llmModelInput = document.getElementById('llm-model');
@@ -149,7 +169,20 @@ const llmSettingsReset = document.getElementById('llm-settings-reset');
 const llmSettingsTest = document.getElementById('llm-settings-test');
 const llmSettingsCancel = document.getElementById('llm-settings-cancel');
 const llmSettingsSave = document.getElementById('llm-settings-save');
-const closeLlmSettingsButton = document.getElementById('close-llm-settings');
+const workspaceTerminalToggle = document.getElementById('workspace-terminal-toggle');
+const workspaceTerminal = document.getElementById('workspace-terminal');
+const workspaceTerminalResizer = document.getElementById('workspace-terminal-resizer');
+const workspaceTerminalTabs = document.getElementById('workspace-terminal-tabs');
+const workspaceTerminalNew = document.getElementById('workspace-terminal-new');
+const workspaceTerminalMenu = document.getElementById('workspace-terminal-menu');
+const workspaceTerminalMeta = document.getElementById('workspace-terminal-meta');
+const workspaceTerminalShell = document.getElementById('workspace-terminal-shell');
+const workspaceTerminalCwd = document.getElementById('workspace-terminal-cwd');
+const workspaceTerminalRestart = document.getElementById('workspace-terminal-restart');
+const workspaceTerminalClose = document.getElementById('workspace-terminal-close');
+const workspaceTerminalHost = document.getElementById('workspace-terminal-host');
+const workspaceTerminalEmpty = document.getElementById('workspace-terminal-empty');
+const workspaceTerminalStatus = document.getElementById('workspace-terminal-status');
 
 // Monaco 的 AMD loader 在 file:// 下会把 worker 解析到文件系统根目录，需显式指向本地脚本。
 window.MonacoEnvironment = {
@@ -164,12 +197,30 @@ const RECENT_SPACE_LIMIT = 3;
 let knownSpaces = [];
 let isCreatingSpace = false;
 let activeSpace = null;
+let activeWorkspaceView = 'reader';
+let navigationState = { version: 1, lastSpaceDirectoryName: null, spaces: {} };
+let navigationStateLoaded = false;
+let navigationRestoreToken = 0;
+let navigationSaveTimer = null;
+let isRestoringNavigation = false;
 let monacoEditor = null;
 let monacoLoadPromise = null;
+let terminalSessions = [];
+let activeTerminalId = null;
+let terminalHeight = 280;
+let terminalFitFrame = null;
+let terminalDragState = null;
 let readerRequestToken = 0;
 let openReaderTabs = [];
 let activeReaderTabKey = null;
 let readerTabMenuKey = null;
+let readerIndexStatusToken = 0;
+let readerDeclarationsToken = 0;
+let readerReferencesToken = 0;
+let readerIndexPollTimer = null;
+let readerIndexState = null;
+let readerIndexDeclarations = [];
+let readerSymbolMenuDeclaration = null;
 let detectedHookTools = [];
 let llmSettingsConfig = null;
 let llmSettingsDefaults = null;
@@ -184,7 +235,7 @@ let hookShouldPrompt = false;
 let changeRecords = [];
 const pendingChangeViewIds = new Set();
 const locallyViewedRecordIds = new Set();
-let changeCounts = { total: 0, author: 0, missing: 0 };
+let changeCounts = { total: 0, author: 0, missing: 0, hidden: 0 };
 let changeFilter = 'all';
 let changeStatusFilter = 'all';
 let changeRepoFilter = 'all';
@@ -218,6 +269,7 @@ let projectDiffRequestToken = 0;
 let projectDiffFileRequestToken = 0;
 const projectDiffTargetByRepo = new Map();
 const CHANGE_EMPTY_DEFAULT = '还没有捕获到编码记录。使用 AI 编码工具完成一轮会话后，作者说明与推断会显示在这里。';
+const CHANGE_EMPTY_HIDDEN_ONLY = '没有可展示的代码变更记录；纯讨论与提交记录已自动合并隐藏。';
 const PROJECT_DIFF_STATUS_LABELS = {
   A: '新增',
   M: '修改',
@@ -448,12 +500,14 @@ async function openSpace(directoryName) {
     if (!result.ok) {
       operationStatus.textContent = result.message;
       operationStatus.hidden = false;
-      return;
+      return false;
     }
-    renderSpaceView(result.space);
+    await renderSpaceView(result.space);
+    return true;
   } catch {
     operationStatus.textContent = '打开项目空间时发生错误，请重试。';
     operationStatus.hidden = false;
+    return false;
   }
 }
 
@@ -589,6 +643,22 @@ function createChangeRecordCard(record) {
     relatedChip.title = '同一轮交互关联的多个项目变更';
     meta.append(relatedChip);
   }
+  const discussionCount = Number.isInteger(record.discussionCount) ? record.discussionCount : 0;
+  if (discussionCount > 0) {
+    const discussionChip = document.createElement('span');
+    discussionChip.className = 'workspace-record-related-chip';
+    discussionChip.textContent = `含 ${discussionCount} 轮前置讨论`;
+    discussionChip.title = '无代码改动的讨论已合并到本次变更，生成推断时会先由 AI 过滤明显无关内容并生成摘要';
+    meta.append(discussionChip);
+  }
+  const commitCount = Number.isInteger(record.commitCount) ? record.commitCount : 0;
+  if (commitCount > 0) {
+    const commitChip = document.createElement('span');
+    commitChip.className = 'workspace-record-related-chip';
+    commitChip.textContent = `含 ${commitCount} 次提交`;
+    commitChip.title = '提交动作记录已合并到本次代码变更，不单独展示';
+    meta.append(commitChip);
+  }
 
   const isAuthor = record.status === 'author';
   const confirmed = isAuthor && record.confirmed === true;
@@ -703,8 +773,9 @@ function renderChangeRecords() {
 
   if (changeErrorMessage) changeEmptyState.textContent = changeErrorMessage;
   else if (isChangeLoading && changeRecords.length === 0) changeEmptyState.textContent = '正在读取编码记录…';
-  else if (changeRecords.length === 0) changeEmptyState.textContent = CHANGE_EMPTY_DEFAULT;
-  else changeEmptyState.textContent = '没有符合条件的记录。可以更换筛选条件或搜索词。';
+  else if (changeRecords.length === 0) {
+    changeEmptyState.textContent = changeCounts.hidden > 0 ? CHANGE_EMPTY_HIDDEN_ONLY : CHANGE_EMPTY_DEFAULT;
+  } else changeEmptyState.textContent = '没有符合条件的记录。可以更换筛选条件或搜索词。';
   changeEmptyState.hidden = visible.length > 0;
 }
 
@@ -716,7 +787,7 @@ function resetChangeView() {
   activeInference = null;
   changeRequestToken += 1;
   changeRecords = [];
-  changeCounts = { total: 0, author: 0, missing: 0 };
+  changeCounts = { total: 0, author: 0, missing: 0, hidden: 0 };
   changeFilter = 'all';
   changeStatusFilter = 'all';
   changeRepoFilter = 'all';
@@ -752,7 +823,7 @@ async function loadChangeRecords() {
     if (token !== changeRequestToken || activeSpace !== space) return;
     if (!result?.ok) {
       changeRecords = [];
-      changeCounts = { total: 0, author: 0, missing: 0 };
+      changeCounts = { total: 0, author: 0, missing: 0, hidden: 0 };
       changeErrorMessage = result?.message || '读取编码记录时发生错误。';
     } else {
       const viewedAtById = new Map(
@@ -775,13 +846,14 @@ async function loadChangeRecords() {
         total: changeRecords.length,
         author: 0,
         missing: changeRecords.length,
+        hidden: 0,
       };
       changeErrorMessage = '';
     }
   } catch {
     if (token === changeRequestToken && activeSpace === space) {
       changeRecords = [];
-      changeCounts = { total: 0, author: 0, missing: 0 };
+      changeCounts = { total: 0, author: 0, missing: 0, hidden: 0 };
       changeErrorMessage = '读取编码记录时发生错误，请重试。';
     }
   } finally {
@@ -1544,6 +1616,30 @@ function appendInferenceEvidence(container, preview) {
     const names = Array.isArray(preview.repositoryNames) ? preview.repositoryNames.join('、') : '';
     addItem(`关联变更 · 已合并 ${preview.recordCount} 条记录${names ? `（${names}）` : ''}的对话与代码证据`);
   }
+  const contextCandidates = Number.isInteger(preview.discussionCandidateCount)
+    ? preview.discussionCandidateCount
+    : 0;
+  const contextSummarized = Number.isInteger(preview.discussionSummarizedCount)
+    ? preview.discussionSummarizedCount
+    : null;
+  const preprocessIgnored = Number.isInteger(preview.discussionPreprocessIgnoredCount)
+    ? preview.discussionPreprocessIgnoredCount
+    : 0;
+  const contextSelected = Number.isInteger(preview.discussionSelectedCount)
+    ? preview.discussionSelectedCount
+    : null;
+  const excludedByInference = Number.isInteger(preview.discussionExcludedByInferenceCount)
+    ? preview.discussionExcludedByInferenceCount
+    : 0;
+  if (contextSummarized !== null && (contextCandidates > 0 || contextSummarized > 0 || preprocessIgnored > 0)) {
+    const parts = [`AI 预处理摘要 ${contextSummarized} 轮`];
+    if (preprocessIgnored > 0) parts.push(`过滤明显无关 ${preprocessIgnored} 轮`);
+    if (contextSelected !== null) parts.push(`结合代码采用 ${contextSelected} 条摘要`);
+    if (excludedByInference > 0) parts.push(`排除无关摘要 ${excludedByInference} 条`);
+    addItem(`前置讨论 · ${parts.join('，')}`);
+  } else if (contextCandidates > 0) {
+    addItem(`前置讨论 · 候选 ${contextCandidates} 轮，生成时由 AI 预处理过滤并摘要`);
+  }
   addItem(preview.promptChars > 0
     ? `用户输入 · 已包含（${preview.promptChars} 字符）`
     : '用户输入 · 未捕获');
@@ -1590,11 +1686,14 @@ function renderInferenceState(record, state) {
   const body = changeDetailInferenceBody;
   body.replaceChildren();
   if (!state || state.state === 'not_applicable') {
-    changeDetailInferenceBadge.textContent = '无需推断';
+    const noCodeChanges = state?.reason === 'no_code_changes';
+    changeDetailInferenceBadge.textContent = noCodeChanges ? '无代码证据' : '无需推断';
     body.append(createInferenceElement(
       'div',
       'workspace-detail-infobox',
-      '这条记录已包含编码 AI 的作者自述，不提供第三方 AI 推断。',
+      noCodeChanges
+        ? (state.message || '这条记录没有捕获到可发送的代码变更证据（diff 或未跟踪文件），不生成推断。')
+        : '这条记录已包含编码 AI 的作者自述，不提供第三方 AI 推断。',
     ));
     syncDetailFilesWithInference(state);
     scheduleDetailConnectorDraw();
@@ -1639,10 +1738,14 @@ function renderInferenceState(record, state) {
       state.message || '生成推断失败。',
     ));
   } else if (state.state === 'running') {
+    const hasDiscussionCandidates = Number.isInteger(preview.discussionCandidateCount)
+      && preview.discussionCandidateCount > 0;
     body.append(createInferenceElement(
       'div',
       'workspace-detail-infobox',
-      '正在调用第三方 AI 生成推断，请稍候…',
+      hasDiscussionCandidates
+        ? '正在调用第三方 AI 预处理前置讨论并生成推断，请稍候…'
+        : '正在调用第三方 AI 生成推断，请稍候…',
     ));
   } else if (state.state === 'stale') {
     body.append(createInferenceElement(
@@ -1743,6 +1846,12 @@ function openInferenceConfirm(force) {
   }
   addRow('用户输入', preview.promptChars > 0 ? `已包含 · ${preview.promptChars} 字符` : '未包含');
   addRow('最终回复', preview.replyChars > 0 ? `已包含 · ${preview.replyChars} 字符` : '未包含');
+  const contextCandidates = Number.isInteger(preview.discussionCandidateCount)
+    ? preview.discussionCandidateCount
+    : 0;
+  if (contextCandidates > 0) {
+    addRow('前置讨论', `候选 ${contextCandidates} 轮 · 生成时先由 AI 过滤明显无关内容并生成摘要`);
+  }
   addRow('代码证据', preview.changedFiles > 0
     ? `${preview.includedFiles} / ${preview.changedFiles} 个文件 · ${preview.includedChars} 字符`
     : '没有捕获到代码变更');
@@ -1751,6 +1860,9 @@ function openInferenceConfirm(force) {
   const warnings = [];
   if (groupCount > 1) {
     warnings.push(`本次推断会合并发送 ${groupCount} 条关联记录中的对话和代码证据。`);
+  }
+  if (contextCandidates > 0) {
+    warnings.push(`本次生成会分两步调用第三方 AI：先预处理 ${contextCandidates} 轮前置讨论、过滤明显无关内容并生成摘要，再把摘要和代码 diff 交给推断模型筛除无关摘要后再推断。`);
   }
   if (preview.captureState === 'partial') warnings.push('代码快照未完整捕获，部分变更证据可能缺失。');
   if (preview.truncated) warnings.push('部分 diff 或未跟踪文件已按预算截断。');
@@ -1819,7 +1931,7 @@ function handleInferenceAction(event) {
     openInferenceConfirm(button.dataset.inferenceForce === 'true');
   }
   if (button.dataset.inferenceAction === 'configure') {
-    window.location.hash = '#llm-settings';
+    void openSettingsModal('ai');
   }
 }
 
@@ -2118,6 +2230,7 @@ function setWorkspaceView(view) {
   const showChangeList = view === 'change';
   const showChangeDetail = view === 'change-detail';
   const showProjectDiff = view === 'project-diff';
+  activeWorkspaceView = view;
   if (!showChangeDetail) closeDiffDrawer({ restoreFocus: false });
   readerView.hidden = !showReader;
   workspaceChangeView.hidden = !showChangeList;
@@ -2147,6 +2260,7 @@ function setWorkspaceView(view) {
       void loadProjectDiffOverview({ targetBranch: savedTarget, preserveSelection: true });
     }
   }
+  scheduleNavigationStateSave();
 }
 
 function showReaderTreeStatus(message) {
@@ -2191,6 +2305,11 @@ async function ensureReaderEditor() {
     contextmenu: false,
     padding: { top: 12, bottom: 12 },
   });
+  if (typeof monacoEditor.onDidScrollChange === 'function') {
+    monacoEditor.onDidScrollChange(() => {
+      scheduleNavigationStateSave();
+    });
+  }
   return monacoEditor;
 }
 
@@ -2630,6 +2749,695 @@ async function loadProjectDiffOverview({ targetBranch = null, preserveSelection 
   void loadProjectDiffFile(nextPath);
 }
 
+const READER_DECLARATION_KIND_LABELS = {
+  class: '类',
+  interface: '接口',
+  enum: '枚举',
+  record: '记录',
+  method: '方法',
+  function: '函数',
+  type: '类型',
+};
+
+const READER_REFERENCE_ROLE_LABELS = {
+  call: '调用',
+  extends: '继承',
+  implements: '实现',
+  type_use: '类型使用',
+  import: '导入',
+  read: '读取',
+  write: '写入',
+};
+
+function getReaderDeclarationKindLabel(kind) {
+  return READER_DECLARATION_KIND_LABELS[kind] || kind || '符号';
+}
+
+function getReaderReferenceRoleLabel(role) {
+  return READER_REFERENCE_ROLE_LABELS[role] || role || '引用';
+}
+
+function getActiveReaderTab() {
+  return openReaderTabs.find((tab) => tab.key === activeReaderTabKey) || null;
+}
+
+// 把索引状态映射为面板徽标与提示文案。
+function getReaderIndexStatusMeta(status) {
+  const syntax = status?.syntaxStatus || 'empty';
+  const binding = status?.bindingStatus || 'empty';
+  if (syntax === 'scanning') {
+    return { label: '索引中', className: 'is-busy', notice: '正在后台建立索引，可以继续阅读文件。' };
+  }
+  if (syntax === 'empty' || syntax === 'evicted') {
+    return {
+      label: syntax === 'evicted' ? '已清理' : '未索引',
+      className: '',
+      notice: '索引将在后台自动建立。',
+    };
+  }
+  if (syntax === 'error') {
+    return {
+      label: '索引失败',
+      className: 'is-error',
+      notice: status.errorMessage || '索引失败。',
+    };
+  }
+  if (syntax === 'truncated') {
+    return {
+      label: '索引已截断',
+      className: 'is-warn',
+      notice: '索引达到文件数量或单文件大小上限，部分文件未纳入索引。',
+    };
+  }
+  if (syntax === 'partial') {
+    return {
+      label: '索引不完整',
+      className: 'is-warn',
+      notice: status.errorMessage || '上次索引未完整完成（已取消或部分失败），仅展示已保留的结果。',
+    };
+  }
+  let notice = '';
+  if (binding === 'partial') notice = '部分引用未能完成绑定，精确引用计数可能不完整。';
+  return {
+    label: binding === 'pending' ? '绑定中' : '已索引',
+    className: 'is-ready',
+    notice,
+  };
+}
+
+// 将扫描进度对象转换为进度条百分比与可读文本。
+function formatReaderIndexProgress(progress) {
+  const data = progress || {};
+  if (data.phase === 'walking') return { percent: null, text: '正在枚举仓库文件…' };
+  if (data.phase === 'cleanup') return { percent: null, text: '正在清理已移除文件…' };
+  if (data.phase === 'done') return { percent: 100, text: `索引完成（${Number(data.total) || 0} 个文件）` };
+  if (data.phase === 'cancelled') return { percent: null, text: '索引已取消' };
+  const total = Number(data.total) || 0;
+  const processed = Number(data.processed) || 0;
+  const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : null;
+  const suffix = data.truncated ? ' · 已截断' : '';
+  return { percent, text: `正在解析 ${processed}/${total}${suffix}` };
+}
+
+function compareReaderPosition(rowA, columnA, rowB, columnB) {
+  if (rowA !== rowB) return rowA - rowB;
+  return columnA - columnB;
+}
+
+// 在声明列表中查找包含指定行列的最内层声明，坐标均为 1 基。
+function findReaderDeclarationAtPosition(declarations, lineNumber, column) {
+  const row = lineNumber - 1;
+  const col = column - 1;
+  let best = null;
+  for (const declaration of declarations) {
+    if (compareReaderPosition(row, col, declaration.startRow, declaration.startColumn) < 0) continue;
+    if (compareReaderPosition(row, col, declaration.endRow, declaration.endColumn) > 0) continue;
+    if (!best || compareReaderPosition(
+      declaration.startRow,
+      declaration.startColumn,
+      best.startRow,
+      best.startColumn,
+    ) > 0) {
+      best = declaration;
+    }
+  }
+  return best;
+}
+
+function setReaderIndexNotice(message, isError = false) {
+  readerIndexNotice.textContent = message || '';
+  readerIndexNotice.hidden = !message;
+  readerIndexNotice.classList.toggle('is-error', Boolean(message && isError));
+}
+
+// 根据当前仓库索引状态更新面板徽标、取消按钮、进度与提示。
+function renderReaderIndexStatusUI() {
+  const state = readerIndexState;
+  if (!state || !state.status) {
+    readerIndexStatus.textContent = '未索引';
+    readerIndexStatus.className = 'reader-index-status';
+    readerIndexActions.hidden = true;
+    readerIndexCancel.hidden = true;
+    readerIndexProgress.hidden = true;
+    setReaderIndexNotice('索引将在后台自动建立。');
+    return;
+  }
+  const status = state.status;
+  const meta = getReaderIndexStatusMeta(status);
+  readerIndexStatus.textContent = meta.label;
+  readerIndexStatus.className = `reader-index-status ${meta.className}`.trim();
+  const scanning = status.syntaxStatus === 'scanning';
+  readerIndexActions.hidden = !scanning;
+  readerIndexCancel.hidden = !scanning;
+  readerIndexCancel.disabled = false;
+  if (scanning) {
+    const progress = formatReaderIndexProgress(status.progress);
+    readerIndexProgress.hidden = false;
+    readerIndexProgressBar.style.width = progress.percent === null ? '0%' : `${progress.percent}%`;
+    readerIndexProgressText.textContent = progress.text;
+  } else {
+    readerIndexProgress.hidden = true;
+  }
+  const extra = status.syntaxStatus === 'ready' && status.errorMessage ? status.errorMessage : '';
+  setReaderIndexNotice(meta.notice || extra, status.syntaxStatus === 'error');
+}
+
+function clearReaderIndexPoll() {
+  if (readerIndexPollTimer) {
+    clearTimeout(readerIndexPollTimer);
+    readerIndexPollTimer = null;
+  }
+}
+
+// 索引进行中时定时查询状态；状态查询不更新 LRU 访问时间。
+function scheduleReaderIndexPoll(space, tabKey, repositoryIndex) {
+  clearReaderIndexPoll();
+  readerIndexPollTimer = setTimeout(() => {
+    readerIndexPollTimer = null;
+    if (activeSpace !== space || activeReaderTabKey !== tabKey) return;
+    const tab = getActiveReaderTab();
+    if (!tab || tab.repositoryIndex !== repositoryIndex) return;
+    void refreshReaderIndexForActiveTab();
+  }, 500);
+}
+
+function renderReaderDeclarationsMessage(message) {
+  const placeholder = document.createElement('p');
+  placeholder.className = 'reader-index-placeholder';
+  placeholder.textContent = message;
+  readerDeclarations.replaceChildren(placeholder);
+}
+
+// 清除当前标签模型上的声明引用数内联装饰，避免切换文件或索引未完成时残留旧计数。
+function clearReaderEditorReferenceCounts(tab) {
+  if (!tab || !tab.model || !Array.isArray(tab.referenceDecorationIds)) return;
+  if (tab.referenceDecorationIds.length > 0) {
+    tab.model.deltaDecorations(tab.referenceDecorationIds, []);
+  }
+  tab.referenceDecorationIds = [];
+}
+
+// 在每个类、方法或函数声明行末尾以灰色文字展示可点击的已解析引用数，点击打开引用列表，悬停查看完整说明。
+function renderReaderEditorReferenceCounts(tab, declarations) {
+  if (!tab || !tab.model || !window.monaco?.Range) return;
+  clearReaderEditorReferenceCounts(tab);
+  if (!Array.isArray(declarations) || declarations.length === 0) return;
+  const decorations = [];
+  for (const declaration of declarations) {
+    const lineNumber = Number(declaration.startRow) + 1;
+    if (!Number.isFinite(lineNumber) || lineNumber < 1 || lineNumber > tab.model.getLineCount()) continue;
+    const symbolName = declaration.name || '';
+    const resolvedCount = Number(declaration.resolvedCount) || 0;
+    const candidateCount = Number(declaration.candidateCount) || 0;
+    const endColumn = tab.model.getLineMaxColumn(lineNumber);
+    const startColumn = Math.max(1, endColumn - 1);
+    decorations.push({
+      range: new window.monaco.Range(lineNumber, startColumn, lineNumber, endColumn),
+      options: {
+        after: {
+          content: `  ${resolvedCount} 处引用`,
+          inlineClassName: `reader-editor-ref-count reader-editor-ref-symbol-${declaration.symbolId}`,
+        },
+        hoverMessage: {
+          value: `${declaration.qualifiedName || symbolName}：已解析 ${resolvedCount} 处引用，可能候选 ${candidateCount} 处；点击查看引用列表`,
+        },
+        stickiness: window.monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+      },
+    });
+  }
+  if (decorations.length > 0 && typeof tab.model.deltaDecorations === 'function') {
+    tab.referenceDecorationIds = tab.model.deltaDecorations([], decorations);
+  }
+}
+
+function createReaderDeclarationItem(declaration) {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = 'reader-declaration-item';
+  item.dataset.symbolId = String(declaration.symbolId);
+  item.title = `${declaration.qualifiedName || declaration.name} · 已解析 ${declaration.resolvedCount} 处引用 · 可能候选 ${declaration.candidateCount} 处；点击跳转，右键查找引用`;
+  const kind = document.createElement('span');
+  kind.className = 'reader-declaration-kind';
+  kind.textContent = getReaderDeclarationKindLabel(declaration.kind);
+  const name = document.createElement('span');
+  name.className = 'reader-declaration-name';
+  name.textContent = declaration.name;
+  const counts = document.createElement('span');
+  counts.className = 'reader-declaration-counts';
+  const resolved = document.createElement('span');
+  resolved.className = 'reader-count-badge';
+  resolved.textContent = `已解析 ${declaration.resolvedCount}`;
+  counts.append(resolved);
+  if (declaration.candidateCount > 0) {
+    const candidate = document.createElement('span');
+    candidate.className = 'reader-count-badge has-candidates';
+    candidate.textContent = `候选 ${declaration.candidateCount}`;
+    counts.append(candidate);
+  }
+  item.append(kind, name, counts);
+  item.addEventListener('click', () => revealReaderPosition(declaration));
+  item.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openReaderSymbolMenu(event, declaration);
+  });
+  return item;
+}
+
+// 渲染当前文件声明列表与引用计数；未索引、扫描中或解析失败给出明确说明。
+function renderReaderDeclarations() {
+  readerDeclarations.replaceChildren();
+  const state = readerIndexState;
+  if (!state || !state.status) {
+    renderReaderDeclarationsMessage('打开已索引文件后显示声明与引用计数。');
+    return;
+  }
+  const syntax = state.status.syntaxStatus;
+  if (syntax === 'scanning') {
+    renderReaderDeclarationsMessage('正在建立索引，完成后显示声明与引用计数…');
+    return;
+  }
+  if (syntax === 'empty' || syntax === 'evicted') {
+    renderReaderDeclarationsMessage('正在后台自动建立索引，完成后显示声明与引用计数…');
+    return;
+  }
+  if (readerIndexDeclarations.length === 0) {
+    const file = state.file;
+    if (!file) {
+      renderReaderDeclarationsMessage('该文件尚未纳入索引。');
+    } else if (file.parseStatus === 'unsupported') {
+      renderReaderDeclarationsMessage('当前语言未接入索引（首批支持 Java、JavaScript、Python），不显示引用计数。');
+    } else if (file.parseStatus === 'parse_error') {
+      renderReaderDeclarationsMessage('该文件解析失败，声明与引用计数不可用。');
+    } else {
+      renderReaderDeclarationsMessage('该文件没有可显示的类、方法或函数声明。');
+    }
+    return;
+  }
+  readerDeclarations.append(...readerIndexDeclarations.map(createReaderDeclarationItem));
+}
+
+// 查询当前文件声明及计数；过期响应不会覆盖最新标签页内容。
+async function loadReaderDeclarationsForTab(tab) {
+  const token = ++readerDeclarationsToken;
+  const space = activeSpace;
+  if (!space) return;
+  let result = null;
+  try {
+    result = await window.whyWeave.getIndexDeclarations({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex: tab.repositoryIndex,
+      relativePath: tab.entry.path,
+    });
+  } catch {
+    result = null;
+  }
+  if (token !== readerDeclarationsToken || activeSpace !== space || activeReaderTabKey !== tab.key) return;
+  if (!result?.ok) {
+    readerIndexDeclarations = [];
+    readerDeclarationCount.textContent = '';
+    clearReaderEditorReferenceCounts(tab);
+    if (readerIndexState && readerIndexState.tabKey === tab.key) readerIndexState.file = null;
+    renderReaderDeclarationsMessage(result?.message || '读取声明索引失败。');
+    return;
+  }
+  readerIndexDeclarations = Array.isArray(result.declarations) ? result.declarations : [];
+  if (readerIndexState && readerIndexState.tabKey === tab.key) {
+    readerIndexState.file = result.file || null;
+    if (result.indexStatus) {
+      readerIndexState.status = result.indexStatus;
+      renderReaderIndexStatusUI();
+    }
+  }
+  readerDeclarationCount.textContent = `${readerIndexDeclarations.length} 个`;
+  renderReaderDeclarations();
+  renderReaderEditorReferenceCounts(tab, readerIndexDeclarations);
+}
+
+// 查询当前标签页所属仓库的索引状态，并按状态加载声明列表或安排进度轮询。
+async function refreshReaderIndexForActiveTab() {
+  clearReaderIndexPoll();
+  const token = ++readerIndexStatusToken;
+  const space = activeSpace;
+  const tab = getActiveReaderTab();
+  if (!space || !tab) {
+    resetReaderIndexPanel();
+    return;
+  }
+  const tabKey = tab.key;
+  const contextKey = `${space.directoryName}:${tab.repositoryIndex}`;
+  const previousFile = readerIndexState && readerIndexState.tabKey === tabKey ? readerIndexState.file : null;
+  let result = null;
+  try {
+    result = await window.whyWeave.getIndexStatus({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex: tab.repositoryIndex,
+    });
+  } catch {
+    result = null;
+  }
+  if (token !== readerIndexStatusToken || activeSpace !== space || activeReaderTabKey !== tabKey) return;
+  if (!result?.ok) {
+    readerIndexState = {
+      tabKey,
+      contextKey,
+      space,
+      repositoryIndex: tab.repositoryIndex,
+      relativePath: tab.entry.path,
+      status: null,
+      file: null,
+    };
+    readerIndexDeclarations = [];
+    readerDeclarationCount.textContent = '';
+    renderReaderIndexStatusUI();
+    setReaderIndexNotice(result?.message || '读取索引状态失败。', true);
+    renderReaderDeclarationsMessage('无法读取索引状态。');
+    return;
+  }
+  const status = result.status || {};
+  readerIndexState = {
+    tabKey,
+    contextKey,
+    space,
+    repositoryIndex: tab.repositoryIndex,
+    relativePath: tab.entry.path,
+    status,
+    file: previousFile,
+  };
+  readerIndexDeclarations = [];
+  readerDeclarationCount.textContent = '';
+  renderReaderIndexStatusUI();
+  if (status.syntaxStatus === 'scanning') {
+    readerDeclarationsToken += 1;
+    clearReaderEditorReferenceCounts(tab);
+    renderReaderDeclarationsMessage('正在建立索引，完成后显示声明与引用计数…');
+    scheduleReaderIndexPoll(space, tabKey, tab.repositoryIndex);
+    return;
+  }
+  if (status.syntaxStatus === 'empty' || status.syntaxStatus === 'evicted') {
+    readerDeclarationsToken += 1;
+    clearReaderEditorReferenceCounts(tab);
+    renderReaderDeclarationsMessage('正在后台自动建立索引，完成后显示声明与引用计数…');
+    scheduleReaderIndexPoll(space, tabKey, tab.repositoryIndex);
+    return;
+  }
+  await loadReaderDeclarationsForTab(tab);
+}
+
+// 请求取消当前仓库进行中的索引任务，并稍后刷新状态。
+async function cancelReaderIndexForActiveTab() {
+  const space = activeSpace;
+  const tab = getActiveReaderTab();
+  if (!space || !tab) return;
+  const repositoryIndex = tab.repositoryIndex;
+  readerIndexCancel.disabled = true;
+  setReaderIndexNotice('正在取消索引…');
+  let result = null;
+  try {
+    result = await window.whyWeave.cancelIndexing({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex,
+    });
+  } catch {
+    result = null;
+  }
+  if (activeSpace !== space) return;
+  if (!result?.ok) setReaderIndexNotice(result?.message || '取消索引失败。', true);
+  setTimeout(() => {
+    const current = getActiveReaderTab();
+    if (activeSpace === space && current && current.repositoryIndex === repositoryIndex) {
+      void refreshReaderIndexForActiveTab();
+    }
+  }, 120);
+}
+
+function openReaderSymbolMenu(event, declaration) {
+  event.preventDefault();
+  hideReaderTabMenu();
+  readerSymbolMenuDeclaration = declaration;
+  readerSymbolMenu.hidden = false;
+  const rect = readerSymbolMenu.getBoundingClientRect();
+  const left = Math.min(event.clientX, window.innerWidth - rect.width - 8);
+  const top = Math.min(event.clientY, window.innerHeight - rect.height - 8);
+  readerSymbolMenu.style.left = `${Math.max(8, left)}px`;
+  readerSymbolMenu.style.top = `${Math.max(8, top)}px`;
+}
+
+function hideReaderSymbolMenu() {
+  readerSymbolMenu.hidden = true;
+  readerSymbolMenuDeclaration = null;
+}
+
+// 将编辑器中右键位置映射到包含该位置的最内层声明符号。
+function findReaderDeclarationAtEditorEvent(event) {
+  if (!monacoEditor || typeof monacoEditor.getTargetAtClientPoint !== 'function') return null;
+  let position = null;
+  try {
+    const target = monacoEditor.getTargetAtClientPoint(event.clientX, event.clientY);
+    position = target?.position || null;
+  } catch {
+    position = null;
+  }
+  if (!position) return null;
+  return findReaderDeclarationAtPosition(readerIndexDeclarations, position.lineNumber, position.column);
+}
+
+// 在当前 Monaco 模型中定位到声明的行列并居中显示。
+function revealReaderPosition(location) {
+  const tab = getActiveReaderTab();
+  if (!location || !tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  const row = Number(location.startRow) || 0;
+  const col = Number(location.startColumn) || 0;
+  const lineNumber = Math.min(Math.max(1, row + 1), tab.model.getLineCount());
+  const maxColumn = tab.model.getLineMaxColumn(lineNumber);
+  const column = Math.min(Math.max(1, col + 1), maxColumn);
+  monacoEditor.setPosition({ lineNumber, column });
+  monacoEditor.revealLineInCenter(lineNumber);
+  monacoEditor.focus();
+}
+
+function formatReaderReferenceMeta(item) {
+  const parts = [`行 ${(Number(item.startRow) || 0) + 1}`];
+  if (item.role) parts.push(getReaderReferenceRoleLabel(item.role));
+  if (item.method) parts.push(item.method);
+  return parts.join(' · ');
+}
+
+function createReaderReferenceButton(item, repositoryIndex) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'reader-reference-item';
+  const pathLabel = document.createElement('span');
+  pathLabel.className = 'reader-reference-path';
+  pathLabel.textContent = item.filePath;
+  pathLabel.title = item.filePath;
+  const meta = document.createElement('span');
+  meta.className = 'reader-reference-meta';
+  meta.textContent = formatReaderReferenceMeta(item);
+  button.append(pathLabel, meta);
+  button.addEventListener('click', () => {
+    void openReaderFile(
+      repositoryIndex,
+      { path: item.filePath, name: item.filePath.split('/').at(-1) },
+      { startRow: item.startRow, startColumn: item.startColumn },
+    );
+  });
+  return button;
+}
+
+function appendReaderReferenceGroup(container, title, items, repositoryIndex, emptyText = null) {
+  const group = document.createElement('div');
+  group.className = 'reader-reference-group';
+  const heading = document.createElement('div');
+  heading.className = 'reader-reference-group-title';
+  heading.textContent = `${title}（${items.length}）`;
+  group.append(heading);
+  if (items.length === 0) {
+    if (emptyText) {
+      const placeholder = document.createElement('p');
+      placeholder.className = 'reader-index-placeholder';
+      placeholder.textContent = emptyText;
+      group.append(placeholder);
+    }
+  } else {
+    const shown = items.slice(0, 100);
+    group.append(...shown.map((item) => createReaderReferenceButton(item, repositoryIndex)));
+    if (items.length > shown.length) {
+      const note = document.createElement('p');
+      note.className = 'reader-index-placeholder';
+      note.textContent = `仅展示前 ${shown.length} 条，共 ${items.length} 条。`;
+      group.append(note);
+    }
+  }
+  container.append(group);
+}
+
+function appendReaderCandidateGroup(container, items, repositoryIndex) {
+  const group = document.createElement('div');
+  group.className = 'reader-reference-group';
+  const heading = document.createElement('div');
+  heading.className = 'reader-reference-group-title';
+  heading.textContent = `可能候选（${items.length}）`;
+  group.append(heading);
+  if (items.length === 0) {
+    const placeholder = document.createElement('p');
+    placeholder.className = 'reader-index-placeholder';
+    placeholder.textContent = '暂无可能候选';
+    group.append(placeholder);
+    container.append(group);
+    return;
+  }
+  const shown = items.slice(0, 100);
+  for (const item of shown) {
+    const details = document.createElement('details');
+    details.className = 'reader-candidate-item';
+    const summary = document.createElement('summary');
+    summary.textContent = `${item.filePath}:${(Number(item.startRow) || 0) + 1} · ${getReaderReferenceRoleLabel(item.role)}`;
+    const reason = document.createElement('p');
+    reason.className = 'reader-candidate-reason';
+    const parts = [`解析状态：可能候选（${item.status || 'ambiguous'}）`];
+    if (item.method) parts.push(`解析方法：${item.method}`);
+    if (item.reason) parts.push(`原因：${item.reason}`);
+    reason.textContent = parts.join(' · ');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'reader-reference-item';
+    open.textContent = '打开位置';
+    open.addEventListener('click', () => {
+      void openReaderFile(
+        repositoryIndex,
+        { path: item.filePath, name: item.filePath.split('/').at(-1) },
+        { startRow: item.startRow, startColumn: item.startColumn },
+      );
+    });
+    details.append(summary, reason, open);
+    group.append(details);
+  }
+  if (items.length > shown.length) {
+    const note = document.createElement('p');
+    note.className = 'reader-index-placeholder';
+    note.textContent = `仅展示前 ${shown.length} 条，共 ${items.length} 条。`;
+    group.append(note);
+  }
+  container.append(group);
+}
+
+// 渲染符号引用分组：已解析、可能候选、未解析与不支持分别展示。
+function renderReaderReferences(result, repositoryIndex) {
+  readerReferences.replaceChildren();
+  const symbol = result.symbol;
+  const kindLabel = getReaderDeclarationKindLabel(symbol.kind);
+  const resolved = Array.isArray(result.resolved) ? result.resolved : [];
+  const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+  const unresolved = Array.isArray(result.unresolved) ? result.unresolved : [];
+  const unsupported = Array.isArray(result.unsupported) ? result.unsupported : [];
+  const metaParts = [
+    `${kindLabel} ${symbol.qualifiedName || symbol.name}`,
+    `已解析 ${resolved.length}`,
+    `可能候选 ${candidates.length}`,
+  ];
+  if (unresolved.length > 0) metaParts.push(`未解析 ${unresolved.length}`);
+  if (unsupported.length > 0) metaParts.push(`不支持 ${unsupported.length}`);
+  readerReferencesSymbol.textContent = metaParts.join(' · ');
+  appendReaderReferenceGroup(readerReferences, '已解析引用', resolved, repositoryIndex, '暂无已解析引用');
+  appendReaderCandidateGroup(readerReferences, candidates, repositoryIndex);
+  if (unresolved.length > 0) {
+    appendReaderReferenceGroup(readerReferences, '未解析引用（同名但未绑定）', unresolved, repositoryIndex);
+  }
+  if (unsupported.length > 0) {
+    appendReaderReferenceGroup(readerReferences, '不支持引用（语言未接入）', unsupported, repositoryIndex);
+  }
+}
+
+// 为指定声明打开引用列表面板并查询已解析与候选引用位置。
+async function openReaderReferencesForDeclaration(declaration) {
+  const space = activeSpace;
+  const tab = getActiveReaderTab();
+  if (!space || !tab || !declaration) return;
+  hideReaderSymbolMenu();
+  const token = ++readerReferencesToken;
+  const repositoryIndex = tab.repositoryIndex;
+  readerIndexPanel.hidden = false;
+  readerDeclarationsSection.hidden = true;
+  readerReferencesSection.hidden = false;
+  readerReferencesTitle.textContent = '引用';
+  readerReferencesSymbol.textContent = `${getReaderDeclarationKindLabel(declaration.kind)} ${declaration.qualifiedName || declaration.name}`;
+  const loading = document.createElement('p');
+  loading.className = 'reader-index-placeholder';
+  loading.textContent = '正在读取引用列表…';
+  readerReferences.replaceChildren(loading);
+  let result = null;
+  try {
+    result = await window.whyWeave.getIndexReferences({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex,
+      symbolId: declaration.symbolId,
+    });
+  } catch {
+    result = null;
+  }
+  if (
+    token !== readerReferencesToken
+    || activeSpace !== space
+    || activeReaderTabKey !== tab.key
+  ) return;
+  if (!result?.ok) {
+    const message = document.createElement('p');
+    message.className = 'reader-index-placeholder';
+    message.textContent = result?.message || '读取引用列表失败。';
+    readerReferences.replaceChildren(message);
+    return;
+  }
+  if (result.status === 'empty' || result.status === 'evicted') {
+    const message = document.createElement('p');
+    message.className = 'reader-index-placeholder';
+    message.textContent = '尚未建立索引或无可用索引，无法查看引用列表。';
+    readerReferences.replaceChildren(message);
+    return;
+  }
+  if (!result.symbol) {
+    const message = document.createElement('p');
+    message.className = 'reader-index-placeholder';
+    message.textContent = result.status === 'scanning'
+      ? '索引仍在建立中，该符号尚未完成索引。'
+      : '未找到该符号的索引记录。';
+    readerReferences.replaceChildren(message);
+    return;
+  }
+  renderReaderReferences(result, repositoryIndex);
+}
+
+function resetReaderReferencesPanel() {
+  readerReferencesToken += 1;
+  readerReferences.replaceChildren();
+  readerReferencesTitle.textContent = '引用';
+  readerReferencesSymbol.textContent = '';
+  readerReferencesSection.hidden = true;
+  readerDeclarationsSection.hidden = false;
+  readerIndexPanel.hidden = true;
+}
+
+// 清空并复位索引面板，停止轮询与过期请求。
+function resetReaderIndexPanel() {
+  clearReaderIndexPoll();
+  clearReaderEditorReferenceCounts(getActiveReaderTab());
+  readerIndexStatusToken += 1;
+  readerDeclarationsToken += 1;
+  readerReferencesToken += 1;
+  readerIndexState = null;
+  readerIndexDeclarations = [];
+  readerDeclarationsSection.hidden = false;
+  readerReferencesSection.hidden = true;
+  readerIndexPanel.hidden = true;
+  readerReferences.replaceChildren();
+  readerReferencesTitle.textContent = '引用';
+  readerReferencesSymbol.textContent = '';
+  readerDeclarationCount.textContent = '';
+  renderReaderIndexStatusUI();
+  renderReaderDeclarationsMessage('打开文件后显示声明与引用计数。');
+  hideReaderSymbolMenu();
+}
+
 function getReaderTabKey(repositoryIndex, relativePath) {
   return `${repositoryIndex}:${relativePath}`;
 }
@@ -2686,6 +3494,23 @@ function showReaderEmptyState() {
   renderReaderTabs();
   updateReaderActiveRow();
   updateReaderRevealButton();
+  resetReaderIndexPanel();
+  scheduleNavigationStateSave();
+}
+
+// 显式打开仓库以刷新 LRU 并在需要时触发重校验/淘汰重建，完成后刷新当前标签索引面板。
+async function openReaderRepositoryForTab(tab, space) {
+  if (!tab || !space) return;
+  try {
+    await window.whyWeave.openIndexRepository({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex: tab.repositoryIndex,
+    });
+  } catch {
+    return;
+  }
+  if (activeSpace !== space || activeReaderTabKey !== tab.key) return;
+  void refreshReaderIndexForActiveTab();
 }
 
 function activateReaderTab(key) {
@@ -2703,6 +3528,11 @@ function activateReaderTab(key) {
   updateReaderActiveRow();
   updateReaderRevealButton();
   hideReaderTabMenu();
+  hideReaderSymbolMenu();
+  resetReaderReferencesPanel();
+  scheduleNavigationStateSave();
+  void refreshReaderIndexForActiveTab();
+  void openReaderRepositoryForTab(tab, activeSpace);
 }
 
 // 关闭单个标签；若关闭的是当前标签，优先激活右侧标签，否则激活左侧，全部关闭时回到空状态。
@@ -2816,6 +3646,7 @@ async function revealActiveReaderFile() {
 function resetReader() {
   readerRequestToken += 1;
   hideReaderTabMenu();
+  hideReaderSymbolMenu();
   openReaderTabs.forEach((tab) => tab.model.dispose());
   openReaderTabs = [];
   activeReaderTabKey = null;
@@ -2828,16 +3659,19 @@ function resetReader() {
   updateReaderRevealButton();
   readerTree.replaceChildren();
   showReaderTreeStatus('');
+  resetReaderIndexPanel();
 }
 
-// 读取文件并作为新标签打开；已打开的同一文件直接激活，不重复读取。
-async function openReaderFile(repositoryIndex, entry) {
+// 读取文件并作为新标签打开；已打开文件直接激活，可选定位到指定行列。
+async function openReaderFile(repositoryIndex, entry, location = null) {
   const space = activeSpace;
-  if (!space) return;
+  if (!space) return null;
   const key = getReaderTabKey(repositoryIndex, entry.path);
-  if (openReaderTabs.some((tab) => tab.key === key)) {
+  const existing = openReaderTabs.find((tab) => tab.key === key);
+  if (existing) {
     activateReaderTab(key);
-    return;
+    revealReaderPosition(location);
+    return existing;
   }
 
   const token = ++readerRequestToken;
@@ -2852,28 +3686,32 @@ async function openReaderFile(repositoryIndex, entry) {
     });
   } catch {
     if (token === readerRequestToken) showReaderTreeStatus('读取文件时发生错误，请重试。');
-    return;
+    return null;
   }
-  if (token !== readerRequestToken || activeSpace !== space) return;
+  if (token !== readerRequestToken || activeSpace !== space) return null;
   if (!result?.ok) {
     showReaderTreeStatus(result?.message || '无法打开文件。');
-    return;
+    return null;
   }
 
   try {
     await ensureReaderEditor();
     const model = window.monaco.editor.createModel(result.content, getReaderLanguage(entry.path));
-    openReaderTabs.push({
+    const tab = {
       key,
       entry,
       model,
       size: result.size,
       repositoryIndex,
       repositoryName: getRepositoryName(space.repositories[repositoryIndex].path),
-    });
+    };
+    openReaderTabs.push(tab);
     activateReaderTab(key);
+    revealReaderPosition(location);
+    return tab;
   } catch {
     showReaderTreeStatus('代码阅读器加载失败，请重试。');
+    return null;
   }
 }
 
@@ -3137,31 +3975,724 @@ function renderReaderRepositories(space) {
   });
 }
 
-// 展示空间工作台；默认进入只读代码阅读器并加载仓库文件树。
-function renderSpaceView(space) {
-  window.location.hash = '';
-  readerExplorerName.textContent = space.name;
-  readerExplorerName.title = space.name;
-  workspaceChangeSpaceName.textContent = space.name;
-  projectDiffSpaceName.textContent = space.name;
-  activeSpace = space;
-  resetReader();
-  resetChangeView();
-  resetProjectDiffView();
-  renderProjectDiffRepoOptions(space);
-  renderReaderRepositories(space);
-  welcomeView.hidden = true;
-  spaceView.hidden = false;
+// 显示或清除终端状态提示，用于展示启动失败或进程退出信息。
+// 输入：message 提示文本；输出：无。
+function setTerminalStatus(message) {
+  workspaceTerminalStatus.textContent = message || '';
+  workspaceTerminalStatus.hidden = !message;
+}
+
+// 将当前记录的终端高度应用到面板。
+// 输入：无；输出：无。
+function applyTerminalHeight() {
+  workspaceTerminal.style.height = `${terminalHeight}px`;
+}
+
+// 获取当前激活的终端会话，不存在时返回 null。
+// 输入：无；输出：会话对象或 null。
+function getActiveTerminalSession() {
+  return terminalSessions.find((session) => session.id === activeTerminalId) || null;
+}
+
+// 按当前容器尺寸调整当前激活终端的行列数，面板隐藏或会话未运行时跳过。
+// 输入：无；输出：无。
+function fitTerminal() {
+  if (workspaceTerminal.hidden) return;
+  const session = getActiveTerminalSession();
+  if (!session || session.exited) return;
+  try {
+    session.fitAddon.fit();
+  } catch {
+    // 面板处于布局过渡阶段时忽略尺寸计算错误。
+  }
+}
+
+// 在下一帧统一调整终端尺寸，合并连续尺寸变化事件。
+// 输入：无；输出：无。
+function scheduleTerminalFit() {
+  if (terminalFitFrame !== null) return;
+  terminalFitFrame = requestAnimationFrame(() => {
+    terminalFitFrame = null;
+    fitTerminal();
+  });
+}
+
+// 生成终端会话标识，优先使用 Web Crypto UUID，缺失时回退到时间戳随机串。
+// 输入：无；输出：符合主进程校验规则的字符串。
+function createTerminalSessionId() {
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `term-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+// 重新渲染终端标签栏，每个标签对应当前空间中的一个独立终端会话。
+// 输入：无，读取 terminalSessions 与 activeTerminalId；输出：无。
+function renderWorkspaceTerminalTabs() {
+  workspaceTerminalTabs.replaceChildren();
+  for (const session of terminalSessions) {
+    const tab = document.createElement('div');
+    tab.className = 'workspace-terminal-tab';
+    tab.classList.toggle('active', session.id === activeTerminalId);
+    tab.classList.toggle('is-exited', session.exited);
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.className = 'workspace-terminal-tab-label';
+    label.setAttribute('role', 'tab');
+    label.setAttribute('aria-selected', session.id === activeTerminalId ? 'true' : 'false');
+    label.textContent = session.repositoryName || '终端';
+    label.title = [session.repositoryName, session.cwd, session.shell]
+      .filter(Boolean)
+      .join(' · ') || label.textContent;
+    label.addEventListener('click', () => activateTerminalSession(session.id));
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'workspace-terminal-tab-close';
+    close.textContent = '×';
+    close.title = '关闭终端';
+    close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
+    close.addEventListener('click', (event) => {
+      event.stopPropagation();
+      disposeTerminalSession(session.id);
+    });
+    tab.append(label, close);
+    workspaceTerminalTabs.append(tab);
+  }
+}
+
+// 根据当前会话列表同步标签栏、面板显隐、激活窗格以及命令与路径信息。
+// 输入：无；输出：无。
+function syncWorkspaceTerminalUi() {
+  renderWorkspaceTerminalTabs();
+  const active = getActiveTerminalSession();
+  workspaceTerminalHost.hidden = terminalSessions.length === 0;
+  workspaceTerminalEmpty.hidden = terminalSessions.length > 0;
+  for (const session of terminalSessions) {
+    session.pane.hidden = session.id !== active?.id;
+  }
+  workspaceTerminalMeta.hidden = !active;
+  if (!active) {
+    workspaceTerminalShell.textContent = '';
+    workspaceTerminalCwd.textContent = '';
+    workspaceTerminalCwd.removeAttribute('title');
+    return;
+  }
+  workspaceTerminalShell.textContent = active.shell || '';
+  workspaceTerminalCwd.textContent = active.ready ? active.cwd : (active.cwd || '正在打开终端…');
+  workspaceTerminalCwd.title = active.cwd || '';
+}
+
+// 收起项目根目录快捷菜单并恢复按钮的展开状态。
+// 输入：无；输出：无。
+function closeTerminalProjectMenu() {
+  workspaceTerminalMenu.hidden = true;
+  workspaceTerminalNew.setAttribute('aria-expanded', 'false');
+}
+
+// 根据当前项目空间的仓库列表生成终端快捷入口，点击某项目即打开其根目录终端。
+// 输入：无，读取 activeSpace.repositories；输出：无。
+function renderTerminalProjectMenu() {
+  workspaceTerminalMenu.replaceChildren();
+  const repositories = Array.isArray(activeSpace?.repositories) ? activeSpace.repositories : [];
+  if (repositories.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'workspace-terminal-menu-empty';
+    empty.textContent = '当前项目空间没有可用的项目仓库。';
+    workspaceTerminalMenu.append(empty);
+    return;
+  }
+  repositories.forEach((repository, index) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'workspace-terminal-menu-item';
+    item.setAttribute('role', 'menuitem');
+    const name = typeof repository?.name === 'string' && repository.name.trim()
+      ? repository.name.trim()
+      : `项目 ${index + 1}`;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'workspace-terminal-menu-name';
+    nameEl.textContent = name;
+    const pathEl = document.createElement('span');
+    pathEl.className = 'workspace-terminal-menu-path';
+    pathEl.textContent = typeof repository?.path === 'string' ? repository.path : '';
+    item.append(nameEl, pathEl);
+    item.addEventListener('click', () => {
+      closeTerminalProjectMenu();
+      void openTerminalForProject(index);
+    });
+    workspaceTerminalMenu.append(item);
+  });
+}
+
+// 切换项目根目录快捷菜单的展开与收起状态。
+// 输入：无；输出：无。
+function toggleTerminalProjectMenu() {
+  if (!workspaceTerminalMenu.hidden) {
+    closeTerminalProjectMenu();
+    return;
+  }
+  renderTerminalProjectMenu();
+  workspaceTerminalMenu.hidden = false;
+  workspaceTerminalNew.setAttribute('aria-expanded', 'true');
+  workspaceTerminalMenu.querySelector('button')?.focus();
+}
+
+// 激活指定终端会话，切换可见窗格并更新标签、状态提示与焦点。
+// 输入：id 会话标识；输出：无。
+function activateTerminalSession(id) {
+  const session = terminalSessions.find((item) => item.id === id);
+  if (!session) return;
+  activeTerminalId = id;
+  syncWorkspaceTerminalUi();
+  setTerminalStatus(session.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
+  scheduleTerminalFit();
+  if (!workspaceTerminal.hidden) session.terminal.focus();
+}
+
+// 关闭并移除单个终端会话，通知主进程结束对应伪终端，并在关闭激活会话时切换相邻标签。
+// 输入：id 会话标识、options.silent 为 true 时跳过焦点与状态恢复；输出：是否找到并关闭会话。
+function disposeTerminalSession(id, options = {}) {
+  const index = terminalSessions.findIndex((session) => session.id === id);
+  if (index === -1) return false;
+  const [session] = terminalSessions.splice(index, 1);
+  try {
+    window.whyWeave?.disposeTerminal?.({ id: session.id });
+  } catch {
+    // 渲染进程即将退出时忽略 IPC 发送错误。
+  }
+  try {
+    session.terminal.dispose();
+  } catch {
+    // xterm 已释放时忽略重复释放错误。
+  }
+  session.pane.remove();
+  const closingActive = activeTerminalId === id;
+  if (closingActive) {
+    const fallback = terminalSessions[Math.min(index, terminalSessions.length - 1)] || null;
+    activeTerminalId = fallback ? fallback.id : null;
+  }
+  syncWorkspaceTerminalUi();
+  if (closingActive && !options.silent) {
+    const active = getActiveTerminalSession();
+    setTerminalStatus(active?.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
+    if (active && !workspaceTerminal.hidden) {
+      scheduleTerminalFit();
+      active.terminal.focus();
+    }
+  }
+  return true;
+}
+
+// 销毁当前空间的全部终端会话并清空界面，用于切换空间或回到欢迎页。
+// 输入：无；输出：无。
+function disposeAllWorkspaceTerminalSessions() {
+  for (const session of [...terminalSessions]) {
+    disposeTerminalSession(session.id, { silent: true });
+  }
+  terminalSessions = [];
+  activeTerminalId = null;
+  workspaceTerminalHost.replaceChildren();
+  syncWorkspaceTerminalUi();
+  setTerminalStatus('');
+}
+
+// 为当前项目空间的指定仓库创建独立终端会话，包含 xterm 窗格、标签和主进程 PTY 连接。
+// 输入：repositoryIndex 项目仓库索引，默认 0；输出：会话就绪后的会话对象，失败时返回 null。
+async function createWorkspaceTerminal(repositoryIndex = 0) {
+  const space = activeSpace;
+  if (!space) return null;
+  if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) return null;
+  if (typeof window.Terminal !== 'function' || !window.FitAddon?.FitAddon) {
+    setTerminalStatus('终端组件未加载，请重启应用后重试。');
+    return null;
+  }
+  if (typeof window.whyWeave?.createTerminal !== 'function') {
+    setTerminalStatus('当前环境不支持集成终端。');
+    return null;
+  }
+  const repositories = Array.isArray(space.repositories) ? space.repositories : [];
+  const repository = repositories[repositoryIndex];
+  const initialName = typeof repository?.name === 'string' && repository.name.trim()
+    ? repository.name.trim()
+    : `终端 ${terminalSessions.length + 1}`;
+  const initialCwd = typeof repository?.path === 'string' ? repository.path : '';
+  const pane = document.createElement('div');
+  pane.className = 'workspace-terminal-pane';
+  pane.hidden = true;
+  workspaceTerminalHost.append(pane);
+  const terminal = new window.Terminal({
+    cursorBlink: true,
+    fontFamily: '"SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    fontSize: 13,
+    lineHeight: 1.35,
+    scrollback: 5000,
+    theme: {
+      background: '#fbfcfe',
+      foreground: '#263242',
+      cursor: '#3977d5',
+      cursorAccent: '#fbfcfe',
+      selectionBackground: 'rgba(57, 119, 213, 0.18)',
+      black: '#222d3b',
+      red: '#bf5a54',
+      green: '#3b855b',
+      yellow: '#98762c',
+      blue: '#3977d5',
+      magenta: '#8653a0',
+      cyan: '#2f7b8a',
+      white: '#7f8c9b',
+      brightBlack: '#8d99a7',
+      brightRed: '#d06b65',
+      brightGreen: '#4b9b6d',
+      brightYellow: '#b08c3f',
+      brightBlue: '#5a92e0',
+      brightMagenta: '#9c69b5',
+      brightCyan: '#4593a3',
+      brightWhite: '#4d5b6b',
+    },
+  });
+  const fitAddon = new window.FitAddon.FitAddon();
+  terminal.loadAddon(fitAddon);
+  workspaceTerminalHost.hidden = false;
+  workspaceTerminalEmpty.hidden = true;
+  for (const existing of terminalSessions) existing.pane.hidden = true;
+  pane.hidden = false;
+  terminal.open(pane);
+  const sessionId = createTerminalSessionId();
+  const session = {
+    id: sessionId,
+    terminal,
+    fitAddon,
+    pane,
+    spaceDirectoryName: space.directoryName,
+    repositoryIndex,
+    repositoryName: initialName,
+    cwd: initialCwd,
+    shell: '',
+    ready: false,
+    pending: true,
+    exited: false,
+  };
+  terminalSessions.push(session);
+  activeTerminalId = sessionId;
+  syncWorkspaceTerminalUi();
+  setTerminalStatus('');
+  try {
+    fitAddon.fit();
+  } catch {
+    // 面板尚未完成布局时忽略首次尺寸计算错误。
+  }
+  terminal.onData((data) => {
+    if (!terminalSessions.includes(session) || session.exited) return;
+    window.whyWeave.writeTerminal({ id: sessionId, data });
+  });
+  terminal.onResize(({ cols, rows }) => {
+    if (!terminalSessions.includes(session) || !session.ready || session.exited) return;
+    window.whyWeave.resizeTerminal({ id: sessionId, cols, rows });
+  });
+  let result;
+  try {
+    result = await window.whyWeave.createTerminal({
+      sessionId,
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex,
+      cols: terminal.cols,
+      rows: terminal.rows,
+    });
+  } catch {
+    result = { ok: false, message: '启动终端失败，请重试。' };
+  }
+  if (!terminalSessions.includes(session)) {
+    if (result?.ok) {
+      try {
+        window.whyWeave?.disposeTerminal?.({ id: sessionId });
+      } catch {
+        // 会话已移除时忽略主进程清理发送错误。
+      }
+    }
+    return null;
+  }
+  session.pending = false;
+  if (!result?.ok) {
+    disposeTerminalSession(sessionId, { silent: true });
+    const fallback = getActiveTerminalSession();
+    if (fallback && !workspaceTerminal.hidden) {
+      scheduleTerminalFit();
+      fallback.terminal.focus();
+    }
+    setTerminalStatus(result?.message || '启动终端失败，请重试。');
+    return null;
+  }
+  session.ready = true;
+  session.repositoryName = typeof result.repositoryName === 'string' && result.repositoryName.trim()
+    ? result.repositoryName.trim()
+    : initialName;
+  session.cwd = typeof result.cwd === 'string' && result.cwd ? result.cwd : initialCwd;
+  session.shell = typeof result.shell === 'string' ? result.shell : '';
+  if (Number.isInteger(result.repositoryIndex) && result.repositoryIndex >= 0) {
+    session.repositoryIndex = result.repositoryIndex;
+  }
+  syncWorkspaceTerminalUi();
+  try {
+    window.whyWeave.resizeTerminal({ id: sessionId, cols: terminal.cols, rows: terminal.rows });
+  } catch {
+    // 启动瞬间窗口关闭时忽略尺寸同步错误。
+  }
+  scheduleTerminalFit();
+  if (activeTerminalId === sessionId && !workspaceTerminal.hidden) terminal.focus();
+  return session;
+}
+
+// 展开终端面板并打开指定项目仓库根目录对应的新终端会话。
+// 输入：repositoryIndex 项目仓库索引；输出：无。
+async function openTerminalForProject(repositoryIndex) {
+  if (!activeSpace) return;
+  workspaceTerminal.hidden = false;
+  workspaceTerminalToggle.classList.add('active');
+  workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
+  applyTerminalHeight();
+  await createWorkspaceTerminal(repositoryIndex);
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
+}
+
+// 展开终端面板：没有会话时默认打开第一个项目根目录，已有会话时聚焦当前激活标签。
+// 输入：无；输出：无。
+async function openWorkspaceTerminal() {
+  if (!activeSpace) return;
+  workspaceTerminal.hidden = false;
+  workspaceTerminalToggle.classList.add('active');
+  workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
+  applyTerminalHeight();
+  if (terminalSessions.length === 0) {
+    await createWorkspaceTerminal(0);
+  } else {
+    const active = getActiveTerminalSession() || terminalSessions[0];
+    activateTerminalSession(active.id);
+  }
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
+}
+
+// 重启当前激活终端：关闭旧会话后按相同项目根目录重新创建终端。
+// 输入：无；输出：无。
+async function restartWorkspaceTerminal() {
+  const current = getActiveTerminalSession();
+  if (!current || !activeSpace) return;
+  const { repositoryIndex, spaceDirectoryName } = current;
+  disposeTerminalSession(current.id, { silent: true });
+  if (!activeSpace || activeSpace.directoryName !== spaceDirectoryName) return;
+  setTerminalStatus('');
+  await createWorkspaceTerminal(repositoryIndex);
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
+}
+
+// 收起终端面板但保留后台会话，便于再次展开继续使用。
+// 输入：无；输出：无。
+function hideWorkspaceTerminal() {
+  closeTerminalProjectMenu();
+  workspaceTerminal.hidden = true;
+  workspaceTerminalToggle.classList.remove('active');
+  workspaceTerminalToggle.setAttribute('aria-pressed', 'false');
+}
+
+// 在切换项目空间或返回欢迎页时销毁全部终端会话并收起面板。
+// 输入：无；输出：无。
+function resetWorkspaceTerminal() {
+  disposeAllWorkspaceTerminalSessions();
+  hideWorkspaceTerminal();
+}
+
+// 接收主进程转发的终端输出并写入对应会话的 xterm。
+// 输入：payload { id, data }；输出：无。
+function handleTerminalData(payload) {
+  const session = terminalSessions.find((item) => item.id === payload?.id);
+  if (!session || typeof payload?.data !== 'string') return;
+  session.terminal.write(payload.data);
+}
+
+// 终端进程退出后标记对应会话不可用，在激活会话时提示可重启并更新标签状态。
+// 输入：payload { id, exitCode, signal }；输出：无。
+function handleTerminalExit(payload) {
+  const session = terminalSessions.find((item) => item.id === payload?.id);
+  if (!session) return;
+  session.exited = true;
+  session.ready = false;
+  session.pending = false;
+  const code = Number.isInteger(payload?.exitCode) ? payload.exitCode : null;
+  const suffix = code === null ? '' : `，退出码 ${code}`;
+  session.terminal.write(
+    `\r\n\x1b[2m[终端进程已退出${suffix}，点击“重启”可重新打开]\x1b[0m\r\n`,
+  );
+  renderWorkspaceTerminalTabs();
+  if (session.id === activeTerminalId) {
+    setTerminalStatus('终端进程已退出，点击“重启”可重新打开。');
+  }
+}
+
+// 开始拖动终端顶部手柄调整高度。
+// 输入：pointerdown 事件；输出：无。
+function startTerminalResize(event) {
+  if (event.button !== 0) return;
+  const rect = workspaceTerminal.getBoundingClientRect();
+  terminalDragState = {
+    pointerId: event.pointerId,
+    startY: event.clientY,
+    startHeight: rect.height,
+  };
+  workspaceTerminalResizer.setPointerCapture?.(event.pointerId);
+  event.preventDefault();
+}
+
+// 拖动终端顶部手柄时更新面板高度并限制在可视范围内。
+// 输入：pointermove 事件；输出：无。
+function moveTerminalResize(event) {
+  if (!terminalDragState || event.pointerId !== terminalDragState.pointerId) return;
+  const mainHeight = workspaceTerminal.parentElement?.clientHeight || window.innerHeight;
+  const maxHeight = Math.max(140, Math.min(window.innerHeight * 0.7, mainHeight - 140));
+  const nextHeight = terminalDragState.startHeight + (terminalDragState.startY - event.clientY);
+  terminalHeight = Math.round(Math.min(maxHeight, Math.max(140, nextHeight)));
+  applyTerminalHeight();
+  scheduleTerminalFit();
+}
+
+// 结束终端高度拖动并释放指针捕获。
+// 输入：pointerup 或 pointercancel 事件；输出：无。
+function endTerminalResize(event) {
+  if (!terminalDragState) return;
+  if (event && workspaceTerminalResizer.hasPointerCapture?.(event.pointerId)) {
+    workspaceTerminalResizer.releasePointerCapture(event.pointerId);
+  }
+  terminalDragState = null;
+  scheduleTerminalFit();
+}
+
+// 读取当前激活阅读器标签的滚动位置，兼容 getScrollTop/getScrollLeft 与 getScrollPosition。
+// 输入：无；输出：{ scrollTop, scrollLeft }。
+function getReaderScrollState() {
+  const tab = getActiveReaderTab();
+  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) {
+    return { scrollTop: 0, scrollLeft: 0 };
+  }
+  try {
+    if (typeof monacoEditor.getScrollTop === 'function' && typeof monacoEditor.getScrollLeft === 'function') {
+      return {
+        scrollTop: Math.max(0, Math.round(Number(monacoEditor.getScrollTop()) || 0)),
+        scrollLeft: Math.max(0, Math.round(Number(monacoEditor.getScrollLeft()) || 0)),
+      };
+    }
+    const position = typeof monacoEditor.getScrollPosition === 'function'
+      ? monacoEditor.getScrollPosition()
+      : null;
+    return {
+      scrollTop: Math.max(0, Math.round(Number(position?.scrollTop) || 0)),
+      scrollLeft: Math.max(0, Math.round(Number(position?.scrollLeft) || 0)),
+    };
+  } catch {
+    return { scrollTop: 0, scrollLeft: 0 };
+  }
+}
+
+// 将保存的滚动偏移应用到当前激活的 Monaco 模型，并在下一帧布局完成后再次校正。
+// 输入：position { scrollTop, scrollLeft }；输出：无。
+function applyReaderScrollPosition(position) {
+  const tab = getActiveReaderTab();
+  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  const scrollTop = Math.max(0, Number(position?.scrollTop) || 0);
+  const scrollLeft = Math.max(0, Number(position?.scrollLeft) || 0);
+  const apply = () => {
+    if (!monacoEditor || monacoEditor.getModel() !== tab.model || activeReaderTabKey !== tab.key) {
+      return;
+    }
+    try {
+      monacoEditor.layout();
+      monacoEditor.setScrollPosition({ scrollTop, scrollLeft });
+    } catch {
+      // 编辑器已切换或释放时忽略滚动恢复错误。
+    }
+  };
+  apply();
+  requestAnimationFrame(apply);
+}
+
+// 根据当前空间、工作区页面、变更详情与阅读器状态生成待持久化的页面位置快照。
+// 输入：无；输出：符合 navigation-state 结构的对象。
+function buildNavigationStateSnapshot() {
+  const spaces = { ...(navigationState.spaces || {}) };
+  const showSpace = Boolean(activeSpace) && !spaceView.hidden;
+  if (showSpace) {
+    const directoryName = activeSpace.directoryName;
+    const previous = spaces[directoryName] || { view: 'reader', changeRecordId: null, reader: null };
+    const tab = getActiveReaderTab();
+    let reader = previous.reader || null;
+    if (tab) {
+      reader = {
+        repositoryIndex: tab.repositoryIndex,
+        relativePath: tab.entry.path,
+        ...getReaderScrollState(),
+      };
+    } else if (activeWorkspaceView === 'reader') {
+      reader = null;
+    }
+    spaces[directoryName] = {
+      view: activeWorkspaceView || 'reader',
+      changeRecordId: activeWorkspaceView === 'change-detail'
+        ? (activeChangeRecord?.id || null)
+        : null,
+      reader,
+    };
+  }
+  return {
+    version: 1,
+    lastSpaceDirectoryName: showSpace ? activeSpace.directoryName : null,
+    spaces,
+  };
+}
+
+// 立即生成并发送页面位置快照，同时取消尚未执行的防抖保存任务。
+// 输入：无；输出：无。
+function flushNavigationStateSave() {
+  if (navigationSaveTimer !== null) {
+    clearTimeout(navigationSaveTimer);
+    navigationSaveTimer = null;
+  }
+  if (!navigationStateLoaded) return;
+  const snapshot = buildNavigationStateSnapshot();
+  navigationState = snapshot;
+  try {
+    window.whyWeave?.saveNavigationState?.(snapshot);
+  } catch {
+    // 页面位置持久化失败不应影响正常导航。
+  }
+}
+
+// 防抖保存页面位置；恢复状态期间跳过，避免中间态覆盖已保存的页面位置。
+// 输入：options.immediate 为 true 时立即保存；输出：无。
+function scheduleNavigationStateSave(options = {}) {
+  if (!navigationStateLoaded || (isRestoringNavigation && !options.force)) return;
+  if (options.immediate) {
+    flushNavigationStateSave();
+    return;
+  }
+  if (navigationSaveTimer !== null) clearTimeout(navigationSaveTimer);
+  navigationSaveTimer = setTimeout(() => {
+    navigationSaveTimer = null;
+    flushNavigationStateSave();
+  }, 250);
+}
+
+// 等待记录加载完成后重新打开之前停留的变更详情，记录不存在时保留在列表页。
+// 输入：space 当前项目空间、recordId 记录标识与 restoreToken 恢复令牌；输出：Promise。
+async function restoreChangeDetailLocation(space, recordId, restoreToken) {
+  if (typeof recordId !== 'string' || !recordId) return;
+  await loadChangeRecords();
+  if (restoreToken !== navigationRestoreToken || activeSpace !== space) return;
+  const record = changeRecords.find((item) => item.id === recordId);
+  if (record) openChangeDetail(record, null);
+}
+
+// 按保存的页面位置恢复工作区视图，并在阅读器视图中重新打开文件与滚动位置。
+// 输入：space 当前项目空间与 restoreToken 恢复令牌；输出：Promise。
+async function restoreSpaceViewLocation(space, restoreToken) {
+  const saved = navigationState.spaces?.[space.directoryName] || null;
+  const savedView = saved?.view || 'reader';
+  if (savedView === 'change') {
+    setWorkspaceView('change');
+    return;
+  }
+  if (savedView === 'change-detail') {
+    setWorkspaceView('change');
+    await restoreChangeDetailLocation(space, saved.changeRecordId, restoreToken);
+    return;
+  }
+  if (savedView === 'project-diff') {
+    setWorkspaceView('project-diff');
+    void loadChangeRecords();
+    return;
+  }
   setWorkspaceView('reader');
   void loadChangeRecords();
-  window.scrollTo(0, 0);
+  const reader = saved?.reader;
+  if (!reader) return;
+  if (
+    !Number.isInteger(reader.repositoryIndex)
+    || reader.repositoryIndex < 0
+    || reader.repositoryIndex >= space.repositories.length
+  ) {
+    return;
+  }
+  if (typeof reader.relativePath !== 'string' || !reader.relativePath) return;
+  const entry = {
+    path: reader.relativePath,
+    name: reader.relativePath.split('/').at(-1),
+  };
+  const tab = await openReaderFile(reader.repositoryIndex, entry);
+  if (!tab || restoreToken !== navigationRestoreToken || activeSpace !== space) return;
+  applyReaderScrollPosition(reader);
+}
+
+// 读取本地保存的页面位置并自动打开最近空间，失败或状态缺失时停留在欢迎页。
+// 输入：无；输出：Promise。
+async function initializeNavigationState() {
+  if (typeof window.whyWeave?.getNavigationState === 'function') {
+    try {
+      const result = await window.whyWeave.getNavigationState();
+      if (result?.ok && result.state && typeof result.state === 'object') {
+        navigationState = result.state;
+      }
+    } catch {
+      // 读取失败时使用默认空状态启动。
+    }
+  }
+  navigationStateLoaded = true;
+  await refreshSpaces();
+  const lastSpaceDirectoryName = navigationState?.lastSpaceDirectoryName;
+  if (typeof lastSpaceDirectoryName !== 'string' || !lastSpaceDirectoryName) return;
+  const opened = await openSpace(lastSpaceDirectoryName);
+  if (!opened) {
+    navigationState = { ...navigationState, lastSpaceDirectoryName: null };
+    flushNavigationStateSave();
+  }
+}
+
+// 展示空间工作台；按保存的页面位置恢复工作区视图、阅读器文件与滚动状态。
+async function renderSpaceView(space) {
+  const restoreToken = ++navigationRestoreToken;
+  isRestoringNavigation = true;
+  try {
+    window.location.hash = '';
+    readerExplorerName.textContent = space.name;
+    readerExplorerName.title = space.name;
+    workspaceChangeSpaceName.textContent = space.name;
+    projectDiffSpaceName.textContent = space.name;
+    activeSpace = space;
+    activeWorkspaceView = 'reader';
+    resetReader();
+    resetChangeView();
+    resetProjectDiffView();
+    resetWorkspaceTerminal();
+    renderProjectDiffRepoOptions(space);
+    renderReaderRepositories(space);
+    welcomeView.hidden = true;
+    spaceView.hidden = false;
+    await restoreSpaceViewLocation(space, restoreToken);
+    window.scrollTo(0, 0);
+  } finally {
+    if (restoreToken === navigationRestoreToken) isRestoringNavigation = false;
+  }
+  if (restoreToken === navigationRestoreToken) {
+    scheduleNavigationStateSave({ immediate: true });
+  }
 }
 
 function showWelcomeView() {
+  flushNavigationStateSave();
   spaceView.hidden = true;
   welcomeView.hidden = false;
+  resetWorkspaceTerminal();
   window.location.hash = '';
   window.scrollTo(0, 0);
+  flushNavigationStateSave();
   refreshSpaces();
 }
 
@@ -3281,19 +4812,14 @@ async function fetchHookTools() {
   return detectedHookTools;
 }
 
-async function openHookSetupView() {
+// 加载 Hook 配置面板：重置选择与状态，读取本机工具列表后渲染可安装项。
+async function loadHookSettingsPanel() {
   resetHookToolSelection();
   renderHookToolList();
   showHookSetupStatus('');
-  closeHookSetupButton.focus();
-
   await fetchHookTools();
   resetHookToolSelection();
   renderHookToolList();
-}
-
-function closeHookSetupView() {
-  window.location.hash = '';
 }
 
 function showLlmSettingsStatus(message, isError = false) {
@@ -3335,12 +4861,11 @@ function fillLlmSettingsForm(config, defaults) {
   updateLlmApiKeyHint(config);
 }
 
-// 打开 AI 模型配置弹窗，读取当前生效配置并填充表单，同时使旧的连通性测试结果失效。
-async function openLlmSettingsView() {
+// 加载 AI 模型配置面板：读取当前生效配置并填充表单，同时使旧的连通性测试结果失效。
+async function loadLlmSettingsPanel() {
   llmSettingsTestToken += 1;
   showLlmSettingsStatus('');
   updateLlmSettingsBusyState();
-  closeLlmSettingsButton.focus();
   try {
     const result = await window.whyWeave.getInferenceConfig();
     if (!result?.ok) {
@@ -3355,12 +4880,40 @@ async function openLlmSettingsView() {
   }
 }
 
-function closeLlmSettingsView() {
+// 切换设置弹窗内的分类标签与面板，并加载对应配置数据。
+// 输入：分类标识 'ai' 或 'hook'；输出：加载完成后的 Promise。
+async function activateSettingsSection(section) {
+  const next = section === 'hook' ? 'hook' : 'ai';
+  settingsNavItems.forEach((item) => {
+    const active = item.dataset.settingsSection === next;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+  });
+  settingsPanelAi.hidden = next !== 'ai';
+  settingsPanelHook.hidden = next !== 'hook';
+  if (next === 'ai') {
+    await loadLlmSettingsPanel();
+  } else {
+    await loadHookSettingsPanel();
+  }
+}
+
+// 打开设置弹窗并定位到指定分类。
+// 输入：可选分类标识 'ai' 或 'hook'，默认 'ai'；输出：完整加载后的 Promise。
+async function openSettingsModal(section = 'ai') {
+  const next = section === 'hook' ? 'hook' : 'ai';
+  settingsModal.hidden = false;
+  settingsNavItems.find((item) => item.dataset.settingsSection === next)?.focus();
+  await activateSettingsSection(next);
+}
+
+// 关闭设置弹窗，丢弃未保存的 API Key 输入并使进行中的连通性测试结果失效。
+function closeSettingsModal() {
   llmSettingsTestToken += 1;
   llmApiKeyInput.value = '';
   llmClearKeyInput.checked = false;
   llmApiKeyInput.disabled = false;
-  window.location.hash = '';
+  settingsModal.hidden = true;
 }
 
 // 根据保存或连通性测试状态统一禁用设置页的保存、测试与重置按钮，避免并发操作。
@@ -3671,23 +5224,26 @@ spaceSearchInput.addEventListener('input', renderAllSpaces);
 closeAllSpacesButton.addEventListener('click', closeAllSpacesView);
 closeAllSpacesFooterButton.addEventListener('click', closeAllSpacesView);
 hookToastOpen.addEventListener('click', () => {
-  window.location.hash = '#hook-setup';
+  void openSettingsModal('hook');
 });
 hookToastClose.addEventListener('click', () => {
   hookToastDismissedForSession = true;
   hookToast.hidden = true;
   void window.whyWeave.dismissHookOnboarding();
 });
-closeHookSetupButton.addEventListener('click', closeHookSetupView);
-hookSetupLater.addEventListener('click', () => {
-  hookToastDismissedForSession = true;
-  hookToast.hidden = true;
-  closeHookSetupView();
+settingsModalClose.addEventListener('click', closeSettingsModal);
+settingsModal.addEventListener('click', (event) => {
+  if (event.target === settingsModal) closeSettingsModal();
 });
+settingsNavItems.forEach((item) => {
+  item.addEventListener('click', () => {
+    void activateSettingsSection(item.dataset.settingsSection);
+  });
+});
+hookSetupLater.addEventListener('click', closeSettingsModal);
 hookSetupInstall.addEventListener('click', () => applyHookSelection(false));
 hookSetupReinstall.addEventListener('click', () => applyHookSelection(true));
-closeLlmSettingsButton.addEventListener('click', closeLlmSettingsView);
-llmSettingsCancel.addEventListener('click', closeLlmSettingsView);
+llmSettingsCancel.addEventListener('click', closeSettingsModal);
 llmSettingsSave.addEventListener('click', () => {
   void saveLlmSettings();
 });
@@ -3703,13 +5259,6 @@ llmClearKeyInput.addEventListener('change', () => {
   llmApiKeyInput.disabled = llmClearKeyInput.checked;
   if (llmClearKeyInput.checked) llmApiKeyInput.value = '';
 });
-openSettingsRailButton?.addEventListener('click', () => {
-  window.location.hash = '#llm-settings';
-});
-openHookSettingsRailButton?.addEventListener('click', () => {
-  window.location.hash = '#hook-setup';
-});
-
 // 打开弹窗时重置搜索或 Hook 选择，并聚焦主要操作区域。
 window.addEventListener('hashchange', () => {
   if (window.location.hash === '#all-spaces') {
@@ -3719,24 +5268,20 @@ window.addEventListener('hashchange', () => {
     spaceSearchInput.focus();
     return;
   }
-  if (window.location.hash === '#hook-setup') {
-    void openHookSetupView();
-  }
-  if (window.location.hash === '#llm-settings') {
-    void openLlmSettingsView();
-  }
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (!settingsModal.hidden) {
+    closeSettingsModal();
+    return;
+  }
   if (!inferenceConfirm.hidden) {
     closeInferenceConfirm();
     return;
   }
   if (!readerTabMenu.hidden) hideReaderTabMenu();
   if (window.location.hash === '#all-spaces') closeAllSpacesView();
-  else if (window.location.hash === '#hook-setup') closeHookSetupView();
-  else if (window.location.hash === '#llm-settings') closeLlmSettingsView();
   else if (!workspaceDiffDrawer.hidden) closeDiffDrawer();
   else if (!workspaceChangeDetail.hidden) closeChangeDetail();
 });
@@ -3829,18 +5374,89 @@ readerTabMenu.addEventListener('click', (event) => {
   else if (button.dataset.tabAction === 'close-all') closeAllReaderTabs();
 });
 
+readerSymbolMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-symbol-action]');
+  if (!button || button.disabled) return;
+  const declaration = readerSymbolMenuDeclaration;
+  if (button.dataset.symbolAction === 'find-references' && declaration) {
+    void openReaderReferencesForDeclaration(declaration);
+  }
+});
+
+readerIndexCancel.addEventListener('click', () => {
+  void cancelReaderIndexForActiveTab();
+});
+
+readerReferencesBack.addEventListener('click', resetReaderReferencesPanel);
+readerReferencesClose.addEventListener('click', resetReaderReferencesPanel);
+
+// 点击声明行末尾的引用数时打开对应符号的引用列表。
+readerEditorHost.addEventListener('click', (event) => {
+  const target = event.target instanceof Element ? event.target.closest('.reader-editor-ref-count') : null;
+  if (!target) return;
+  const marker = [...target.classList].find((name) => name.startsWith('reader-editor-ref-symbol-'));
+  if (!marker) return;
+  const symbolId = Number(marker.slice('reader-editor-ref-symbol-'.length));
+  const declaration = readerIndexDeclarations.find((item) => Number(item.symbolId) === symbolId);
+  if (!declaration) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void openReaderReferencesForDeclaration(declaration);
+});
+
+// 编辑器内右键点击声明位置时展示“查找引用”菜单。
+readerEditorHost.addEventListener('contextmenu', (event) => {
+  if (!activeReaderTabKey || readerIndexDeclarations.length === 0) {
+    hideReaderSymbolMenu();
+    return;
+  }
+  const declaration = findReaderDeclarationAtEditorEvent(event);
+  if (!declaration) {
+    hideReaderSymbolMenu();
+    return;
+  }
+  openReaderSymbolMenu(event, declaration);
+});
+
 document.addEventListener('click', (event) => {
   if (!readerTabMenu.hidden && !readerTabMenu.contains(event.target)) hideReaderTabMenu();
+  if (!readerSymbolMenu.hidden && !readerSymbolMenu.contains(event.target)) hideReaderSymbolMenu();
+  if (
+    !readerIndexPanel.hidden
+    && !readerIndexPanel.contains(event.target)
+    && !event.target.closest('.reader-editor-ref-count')
+  ) {
+    resetReaderReferencesPanel();
+  }
 });
 
 document.addEventListener('contextmenu', (event) => {
   if (!readerTabMenu.hidden && !readerTabMenu.contains(event.target) && !event.target.closest('.reader-tab')) {
     hideReaderTabMenu();
   }
+  if (
+    !readerSymbolMenu.hidden
+    && !readerSymbolMenu.contains(event.target)
+    && !event.target.closest('.reader-declaration-item')
+    && !readerEditorHost.contains(event.target)
+  ) {
+    hideReaderSymbolMenu();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    hideReaderTabMenu();
+    hideReaderSymbolMenu();
+    if (!readerIndexPanel.hidden) resetReaderReferencesPanel();
+  }
 });
 
 readerTabs.addEventListener('scroll', hideReaderTabMenu);
-window.addEventListener('resize', hideReaderTabMenu);
+window.addEventListener('resize', () => {
+  hideReaderTabMenu();
+  hideReaderSymbolMenu();
+});
 readerRevealButton.addEventListener('click', () => {
   void revealActiveReaderFile();
 });
@@ -3877,11 +5493,55 @@ document.querySelectorAll('.workspace-rail-button[data-tooltip]').forEach((butto
   button.addEventListener('blur', hideRailTooltip);
 });
 
-if (typeof window.whyWeave.onOpenHookSettings === 'function') {
-  window.whyWeave.onOpenHookSettings(() => {
-    window.location.hash = '#hook-setup';
+if (typeof window.whyWeave.onOpenSettings === 'function') {
+  window.whyWeave.onOpenSettings((payload) => {
+    void openSettingsModal(payload?.section || 'ai');
   });
 }
+
+workspaceTerminalToggle.addEventListener('click', () => {
+  if (workspaceTerminal.hidden) void openWorkspaceTerminal();
+  else hideWorkspaceTerminal();
+});
+workspaceTerminalClose.addEventListener('click', hideWorkspaceTerminal);
+workspaceTerminalRestart.addEventListener('click', () => {
+  void restartWorkspaceTerminal();
+});
+workspaceTerminalNew.addEventListener('click', toggleTerminalProjectMenu);
+document.addEventListener('click', (event) => {
+  if (workspaceTerminalMenu.hidden) return;
+  if (workspaceTerminalMenu.contains(event.target) || workspaceTerminalNew.contains(event.target)) {
+    return;
+  }
+  closeTerminalProjectMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || workspaceTerminalMenu.hidden) return;
+  closeTerminalProjectMenu();
+  workspaceTerminalNew.focus();
+});
+workspaceTerminalResizer.addEventListener('pointerdown', startTerminalResize);
+workspaceTerminalResizer.addEventListener('pointermove', moveTerminalResize);
+workspaceTerminalResizer.addEventListener('pointerup', endTerminalResize);
+workspaceTerminalResizer.addEventListener('pointercancel', endTerminalResize);
+if (typeof window.whyWeave.onTerminalData === 'function') {
+  window.whyWeave.onTerminalData(handleTerminalData);
+}
+if (typeof window.whyWeave.onTerminalExit === 'function') {
+  window.whyWeave.onTerminalExit(handleTerminalExit);
+}
+window.addEventListener('beforeunload', () => {
+  flushNavigationStateSave();
+  for (const session of terminalSessions) {
+    try {
+      window.whyWeave?.disposeTerminal?.({ id: session.id });
+    } catch {
+      // 渲染进程退出阶段忽略 IPC 发送错误。
+    }
+  }
+});
+const workspaceTerminalObserver = new ResizeObserver(() => scheduleTerminalFit());
+workspaceTerminalObserver.observe(workspaceTerminalHost);
 
 if (typeof window.whyWeave.onInferenceUpdated === 'function') {
   window.whyWeave.onInferenceUpdated((update) => {
@@ -3903,7 +5563,7 @@ if (typeof window.whyWeave.onInferenceUpdated === 'function') {
 }
 
 renderRepositories();
-refreshSpaces();
+void initializeNavigationState();
 initializeHookOnboarding();
 
 window.addEventListener('resize', scheduleDetailConnectorDraw);

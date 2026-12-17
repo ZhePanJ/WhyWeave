@@ -5,6 +5,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { stripAuthorNoteText } = require('../capture-reader');
 
 const MAX_PROMPT_CHARS = 8000;
 const MAX_REPLY_CHARS = 12000;
@@ -14,6 +15,10 @@ const MAX_HUNK_LINES = 120;
 const MAX_UNTRACKED_FILES = 20;
 const MAX_UNTRACKED_LINES = 200;
 const MAX_UNTRACKED_CHARS = 12000;
+const MAX_DISCUSSION_CANDIDATES = 20;
+const MAX_DISCUSSION_CONTEXT_CHARS = 30000;
+const MAX_DISCUSSION_USER_CHARS = 6000;
+const MAX_DISCUSSION_REPLY_CHARS = 8000;
 const MIN_DIFF_SLICE_CHARS = 240;
 const SNAPSHOT_ID_PATTERN = /^[0-9a-f][0-9a-f-]{7,63}$/i;
 const LOCK_FILE_PATTERN = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|poetry\.lock|composer\.lock)$/i;
@@ -281,12 +286,13 @@ function parsePatchSections(patchText) {
   return parsed;
 }
 
-// 给 diff 文件打分：最终回复和用户输入提到的文件优先，lockfile 等生成物降权。
-function scoreDiffPath(filePath, prompt, reply) {
+// 给 diff 文件打分：当前轮输入、回复和候选前置讨论提到的文件优先，lockfile 等生成物降权。
+function scoreDiffPath(filePath, prompt, reply, contextText = '') {
   const baseName = path.posix.basename(filePath);
   let score = 0;
   if (reply && (reply.includes(filePath) || reply.includes(baseName))) score += 100;
   if (prompt && (prompt.includes(filePath) || prompt.includes(baseName))) score += 50;
+  if (contextText && (contextText.includes(filePath) || contextText.includes(baseName))) score += 15;
   if (LOCK_FILE_PATTERN.test(filePath)) score -= 80;
   if (/\.(?:md|txt|rst)$/i.test(filePath)) score -= 5;
   return score;
@@ -309,7 +315,7 @@ async function readSnapshotEvidence(snapshotsDirectory, snapshotId) {
 }
 
 // 合并所有快照元数据并按路径去重构造候选 diff，在文件与字符预算内按完整 hunk 选择，必要时拆分超大 hunk。
-async function collectDiffs(snapshotResults, prompt, reply, omissions) {
+async function collectDiffs(snapshotResults, prompt, reply, contextText, omissions) {
   const candidates = [];
   const seen = new Set();
   for (const snapshot of snapshotResults) {
@@ -324,7 +330,7 @@ async function collectDiffs(snapshotResults, prompt, reply, omissions) {
         ...section,
         repository,
         repositoryName,
-        score: scoreDiffPath(section.path, prompt, reply),
+        score: scoreDiffPath(section.path, prompt, reply, contextText),
       });
     }
   }
@@ -422,7 +428,7 @@ async function collectDiffs(snapshotResults, prompt, reply, omissions) {
 }
 
 // 读取快照中保存的未跟踪文件内容，按仓库与路径去重，跳过二进制并遵守行数与字符预算。
-async function collectUntrackedFiles(snapshotResults, prompt, reply, omissions) {
+async function collectUntrackedFiles(snapshotResults, prompt, reply, contextText, omissions) {
   const candidates = [];
   const seen = new Set();
   for (const snapshot of snapshotResults) {
@@ -443,7 +449,7 @@ async function collectUntrackedFiles(snapshotResults, prompt, reply, omissions) 
         snapshotDirectory: snapshot.snapshotDirectory,
         repository,
         repositoryName,
-        score: scoreDiffPath(entry.path, prompt, reply),
+        score: scoreDiffPath(entry.path, prompt, reply, contextText),
       });
     }
   }
@@ -522,8 +528,68 @@ function findPromptBefore(events, sessionId, stopTime) {
   return latestPrompt;
 }
 
-// 构造记录或关联记录组的证据包：校验事件归属空间，合并对话、空间仓库快照与排除项并计算哈希。
-async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
+// 按记录标识读取前置讨论事件，提取每轮用户输入与已剥离作者说明的助手回复，按时间升序返回。
+function collectDiscussionTurnCandidates(events, contextRecordIds, targetIds) {
+  const eventsById = new Map(events.map((event) => [event.event_id, event]));
+  const targetSet = new Set(targetIds);
+  const seen = new Set();
+  const candidates = [];
+  for (const recordId of contextRecordIds) {
+    if (seen.has(recordId) || targetSet.has(recordId)) continue;
+    seen.add(recordId);
+    const event = eventsById.get(recordId);
+    if (!event) continue;
+    const hookEvent = event.source?.hook_event;
+    const sessionId = typeof event.session?.session_id === 'string' ? event.session.session_id : null;
+    const userPrompt = hookEvent === 'Stop'
+      ? (findPromptBefore(events, sessionId, event.captured_at)
+        || (typeof event.payload?.user_prompt === 'string' ? event.payload.user_prompt : ''))
+      : (typeof event.payload?.user_prompt === 'string' ? event.payload.user_prompt : '');
+    const assistantReply = hookEvent === 'Stop'
+      && typeof event.payload?.last_assistant_message === 'string'
+      ? stripAuthorNoteText(event.payload.last_assistant_message)
+      : '';
+    if (!userPrompt.trim() && !assistantReply.trim()) continue;
+    candidates.push({
+      recordId,
+      capturedAt: typeof event.captured_at === 'string' ? event.captured_at : null,
+      userPrompt,
+      assistantReply,
+    });
+  }
+  return candidates.sort((left, right) => String(left.capturedAt ?? '').localeCompare(String(right.capturedAt ?? '')));
+}
+
+// 按轮次数量和字符预算裁剪候选前置讨论，不做相关性筛选，交给后续 AI 预处理过滤和摘要。
+function prepareDiscussionCandidates(candidates, omissions) {
+  const all = Array.isArray(candidates) ? candidates : [];
+  let selected = all;
+  let truncated = false;
+  if (all.length > MAX_DISCUSSION_CANDIDATES) {
+    selected = all.slice(-MAX_DISCUSSION_CANDIDATES);
+    truncated = true;
+    omissions.push(`前置讨论共 ${all.length} 轮，超出 ${MAX_DISCUSSION_CANDIDATES} 轮上限，仅保留最近 ${selected.length} 轮。`);
+  }
+  let remainingChars = MAX_DISCUSSION_CONTEXT_CHARS;
+  const turns = selected.map((turn, index) => {
+    const turnsLeft = Math.max(selected.length - index, 1);
+    const turnBudget = Math.max(400, Math.floor(remainingChars / turnsLeft));
+    const userBudget = Math.max(200, Math.min(MAX_DISCUSSION_USER_CHARS, Math.floor(turnBudget * 0.45)));
+    const replyBudget = Math.max(200, Math.min(MAX_DISCUSSION_REPLY_CHARS, Math.max(turnBudget - userBudget, 200)));
+    if ((turn.userPrompt || '').length > userBudget || (turn.assistantReply || '').length > replyBudget) {
+      truncated = true;
+    }
+    const userPrompt = truncateText(turn.userPrompt, userBudget, `前置讨论 ${turn.recordId} 用户输入`, omissions);
+    const assistantReply = truncateText(turn.assistantReply, replyBudget, `前置讨论 ${turn.recordId} 回复`, omissions);
+    remainingChars = Math.max(remainingChars - userPrompt.length - assistantReply.length, 0);
+    return { ...turn, userPrompt, assistantReply };
+  });
+  return { turns, truncated };
+}
+
+// 构造记录或关联记录组的证据包：校验事件归属空间，合并当前轮对话、候选前置讨论、
+// 空间仓库快照与排除项，并计算包含上下文统计的证据哈希。
+async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput, options = {}) {
   const requestedIds = Array.isArray(recordIdsInput) ? recordIdsInput : [recordIdsInput];
   const recordIds = [...new Set(requestedIds)];
   if (recordIds.length === 0 || recordIds.some((id) => (
@@ -531,6 +597,10 @@ async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
   ))) {
     return { ok: false, message: '记录标识无效。' };
   }
+  const rawContextIds = Array.isArray(options?.discussionRecordIds) ? options.discussionRecordIds : [];
+  const contextRecordIds = [...new Set(rawContextIds)].filter((id) => (
+    typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !recordIds.includes(id)
+  ));
   const eventsDirectory = path.join(captureV1Directory, 'events');
   const snapshotsDirectory = path.join(captureV1Directory, 'snapshots');
   const events = await readEvents(eventsDirectory);
@@ -572,10 +642,11 @@ async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
     const sessionId = typeof targetEvent.session?.session_id === 'string'
       ? targetEvent.session.session_id
       : null;
-    const finalReply = hookEvent === 'Stop'
+    const rawFinalReply = hookEvent === 'Stop'
       && typeof targetEvent.payload?.last_assistant_message === 'string'
       ? targetEvent.payload.last_assistant_message
       : '';
+    const finalReply = stripAuthorNoteText(rawFinalReply);
     const userPrompt = hookEvent === 'Stop'
       ? (findPromptBefore(events, sessionId, targetEvent.captured_at)
         || (typeof targetEvent.payload?.user_prompt === 'string' ? targetEvent.payload.user_prompt : ''))
@@ -644,12 +715,23 @@ async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
 
   const promptText = truncateText(prompts.join('\n\n---\n\n'), MAX_PROMPT_CHARS, '用户输入', omissions);
   const replyText = truncateText(replies.join('\n\n---\n\n'), MAX_REPLY_CHARS, '最终回复', omissions);
-  const diffs = await collectDiffs(snapshotResults, promptText, replyText, omissions);
-  const untrackedFiles = await collectUntrackedFiles(snapshotResults, promptText, replyText, omissions);
+  const contextCandidates = collectDiscussionTurnCandidates(events, contextRecordIds, recordIds);
+  const preparedDiscussion = prepareDiscussionCandidates(contextCandidates, omissions);
+  const contextText = preparedDiscussion.turns
+    .map((turn) => `${turn.userPrompt}\n${turn.assistantReply}`)
+    .join('\n');
+  const diffs = await collectDiffs(snapshotResults, promptText, replyText, contextText, omissions);
+  const untrackedFiles = await collectUntrackedFiles(
+    snapshotResults,
+    promptText,
+    replyText,
+    contextText,
+    omissions,
+  );
   const primaryEvent = targetEvents[0];
 
   const bundle = {
-    version: 1,
+    version: 3,
     recordId: recordIds[0],
     recordIds,
     capturedAt: typeof primaryEvent.captured_at === 'string' ? primaryEvent.captured_at : null,
@@ -658,8 +740,14 @@ async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
       ? primaryEvent.source.client_version
       : null,
     captureState: combineCaptureStates(targetEvents),
+    hasCodeChanges: diffs.length > 0 || untrackedFiles.length > 0,
     userPrompt: promptText,
     finalReply: replyText,
+    discussionCandidates: preparedDiscussion.turns,
+    contextStats: {
+      candidateCount: preparedDiscussion.turns.length,
+      truncated: preparedDiscussion.truncated,
+    },
     repositories,
     changedFiles,
     diffs,
@@ -676,27 +764,36 @@ async function buildEvidenceBundle(captureV1Directory, space, recordIdsInput) {
 function summarizeEvidence(bundle) {
   const promptChars = typeof bundle.userPrompt === 'string' ? bundle.userPrompt.length : 0;
   const replyChars = typeof bundle.finalReply === 'string' ? bundle.finalReply.length : 0;
+  const discussionTurns = Array.isArray(bundle.discussionCandidates) ? bundle.discussionCandidates : [];
+  const discussionChars = discussionTurns.reduce((sum, turn) => (
+    sum + (turn.userPrompt?.length || 0) + (turn.assistantReply?.length || 0)
+  ), 0);
   const includedFiles = bundle.diffs.length + bundle.untrackedFiles.length;
-  const includedChars = promptChars + replyChars
+  const includedChars = promptChars + replyChars + discussionChars
     + bundle.diffs.reduce((sum, diff) => sum + diff.content.length, 0)
     + bundle.untrackedFiles.reduce((sum, file) => sum + file.content.length, 0);
   const repositoryNames = [...new Set((bundle.repositories || [])
     .map((repository) => getRepositoryLabel(repository?.root))
     .filter(Boolean))];
+  const contextStats = bundle.contextStats || {};
   return {
     bundleSha256: bundle.bundleSha256,
     captureState: bundle.captureState,
+    hasCodeChanges: bundle.hasCodeChanges === true,
     recordCount: Array.isArray(bundle.recordIds) ? bundle.recordIds.length : 1,
     repositoryNames,
     promptChars,
     replyChars,
+    discussionCandidateCount: discussionTurns.length,
+    discussionChars,
     changedFiles: bundle.changedFiles.length,
     includedFiles,
     includedDiffs: bundle.diffs.length,
     includedUntracked: bundle.untrackedFiles.length,
     includedChars,
     truncated: bundle.diffs.some((diff) => diff.truncated)
-      || bundle.untrackedFiles.some((file) => file.truncated),
+      || bundle.untrackedFiles.some((file) => file.truncated)
+      || contextStats.truncated === true,
     excludedFiles: bundle.excludedFiles,
     warnings: bundle.warnings,
     omissions: bundle.omissions,

@@ -212,6 +212,8 @@ function main() {
   }
   const target = resolveTarget(options);
   const builderCli = resolveBuilderCli();
+  console.log('准备 Tree-sitter 资源...');
+  runCommand(process.execPath, [path.join(ROOT_DIR, 'scripts', 'prepare-grammars.js')]);
   ensureHookDependencies();
   const { stagingDir, hookPath } = buildHook(target);
   const { configPath, outputDir } = createBuilderConfig(target, stagingDir);

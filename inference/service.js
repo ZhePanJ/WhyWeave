@@ -7,6 +7,11 @@ const { FEATURE_FLAGS } = require('../feature-flags');
 const { buildEvidenceBundle, summarizeEvidence } = require('./evidence');
 const { PROMPT_VERSION, buildInferencePrompts } = require('./prompt');
 const {
+  PREPROCESS_PROMPT_VERSION,
+  buildPreprocessPrompts,
+  validatePreprocessResult,
+} = require('./preprocess');
+const {
   getInferenceConfig,
   getPublicInferenceConfig,
   requestInference,
@@ -48,19 +53,45 @@ async function findRecord(captureV1Directory, space, recordId) {
       return Number.isFinite(diff) && diff !== 0 ? diff : left.id.localeCompare(right.id);
     });
   const groupRecordIds = groupRecords.map((item) => item.id);
-  return { ok: true, record, groupRecords, groupRecordIds };
+  const contextIds = new Set();
+  for (const item of groupRecords) {
+    for (const id of Array.isArray(item.discussionRecordIds) ? item.discussionRecordIds : []) {
+      if (isValidRecordId(id) && !groupRecordIds.includes(id)) contextIds.add(id);
+    }
+  }
+  return { ok: true, record, groupRecords, groupRecordIds, contextRecordIds: [...contextIds] };
 }
 
-// 扫描证据中的对话与代码文本，命中常见密钥模式时中止发送，避免把凭据交给第三方。
+// 扫描当前轮对话、候选前置讨论与代码文本，命中常见密钥模式时中止发送，避免把凭据交给第三方。
 function containsSecret(bundle) {
   const texts = [
     bundle.userPrompt,
     bundle.finalReply,
+    ...(bundle.discussionCandidates || []).flatMap((turn) => [turn.userPrompt, turn.assistantReply]),
     ...bundle.diffs.map((diff) => diff.content),
     ...bundle.untrackedFiles.map((file) => file.content),
   ];
   return texts.some((text) => typeof text === 'string'
     && SECRET_PATTERNS.some((pattern) => pattern.test(text)));
+}
+
+// 把已存推断中的 AI 预处理与摘要筛选统计合并到实时证据预览，供界面在结果就绪后展示。
+function mergeStoredContextPreview(preview, evidence) {
+  if (!preview || !evidence) return preview;
+  const fields = {
+    discussionSummarizedCount: evidence.discussion_turns_summarized,
+    discussionPreprocessIgnoredCount: evidence.discussion_turns_preprocess_ignored,
+    discussionSelectedCount: evidence.discussion_turns_selected,
+    discussionExcludedByInferenceCount: evidence.discussion_turns_excluded_by_inference,
+  };
+  const merged = { ...preview };
+  let changed = false;
+  for (const [key, value] of Object.entries(fields)) {
+    if (!Number.isInteger(value)) continue;
+    merged[key] = value;
+    changed = true;
+  }
+  return changed ? merged : preview;
 }
 
 // 组装 getInferenceState 的返回值，按已存结果状态与当前证据/模型配置判断是否过期。
@@ -89,15 +120,17 @@ function buildStoredState(stored, config, preview, bundle) {
       usage: stored.usage || null,
       durationMs: stored.duration_ms ?? null,
       evidence: stored.evidence,
+      preprocess: stored.preprocess || null,
+      contextSelection: stored.context_selection || null,
       recordIds: Array.isArray(stored.record_ids) ? stored.record_ids : [stored.record_id],
       lastError: stored.last_error || null,
     },
     config: getPublicInferenceConfig(config),
-    preview,
+    preview: mergeStoredContextPreview(preview, stored.evidence),
   };
 }
 
-// 查询一条记录的推断状态：关联组共享结果；未开启全量推断且已有作者自述时返回 not_applicable。
+// 查询一条记录的推断状态：关联组共享结果；已有作者自述或无代码变更证据时返回 not_applicable。
 async function getInferenceState({ captureV1Directory, space, recordId, userDataDirectory }) {
   const found = await findRecord(captureV1Directory, space, recordId);
   if (!found.ok) return found;
@@ -107,10 +140,22 @@ async function getInferenceState({ captureV1Directory, space, recordId, userData
   }
   const groupRecordIds = found.groupRecordIds;
   const storageId = groupRecordIds[0] || recordId;
-  const evidence = await buildEvidenceBundle(captureV1Directory, space, groupRecordIds);
+  const evidence = await buildEvidenceBundle(captureV1Directory, space, groupRecordIds, {
+    discussionRecordIds: found.contextRecordIds,
+  });
   if (!evidence.ok) return evidence;
   const bundle = evidence.bundle;
   const preview = summarizeEvidence(bundle);
+  if (!bundle.hasCodeChanges) {
+    return {
+      ok: true,
+      state: 'not_applicable',
+      reason: 'no_code_changes',
+      message: '这条记录没有捕获到可发送的代码变更证据（diff 或未跟踪文件），不生成推断。',
+      config: getPublicInferenceConfig(config),
+      preview,
+    };
+  }
   const directory = getInferenceDirectory(userDataDirectory);
   if (activeJobs.has(storageId)) {
     const stored = await readStoredInference(directory, storageId);
@@ -142,7 +187,8 @@ async function persistFailure(directory, storageId, message, recordIds = []) {
   });
 }
 
-// 执行一次关联组推断任务：调用模型、校验结果并按组主记录持久化，失败或取消时写入错误状态。
+// 执行一次关联组推断任务：有前置讨论时先调用 AI 过滤明显无关内容并生成摘要，
+// 再把摘要与代码证据交给主模型筛选相关摘要并推断，最后校验结果并持久化。
 async function runInferenceJob({
   directory,
   storageId,
@@ -156,14 +202,40 @@ async function runInferenceJob({
 }) {
   const startedAt = Date.now();
   try {
-    const prompts = buildInferencePrompts(bundle);
+    const candidates = Array.isArray(bundle.discussionCandidates) ? bundle.discussionCandidates : [];
+    let summaries = [];
+    let preprocess = { skipped: true, ignored: [], model: null, usage: null };
+    if (candidates.length > 0) {
+      const preprocessPrompts = buildPreprocessPrompts(candidates);
+      const preprocessResponse = await requestInference(preprocessPrompts, config, controller.signal);
+      const parsed = validatePreprocessResult(preprocessResponse.content, candidates);
+      if (!parsed.ok) {
+        const error = new Error(`前置讨论预处理失败：${parsed.message}`);
+        error.code = 'PREPROCESS_INVALID_OUTPUT';
+        throw error;
+      }
+      summaries = parsed.summaries;
+      preprocess = {
+        skipped: false,
+        ignored: parsed.ignored,
+        model: preprocessResponse.model || config.model,
+        usage: preprocessResponse.usage || null,
+      };
+    }
+    const prompts = buildInferencePrompts(bundle, {
+      summaries,
+      preprocessStats: { ignoredCount: preprocess.ignored.length },
+    });
     const response = await requestInference(prompts, config, controller.signal);
-    const validation = validateInferenceResult(response.content, bundle);
+    const validation = validateInferenceResult(response.content, bundle, {
+      contextSummaryIds: summaries.map((summary) => summary.recordId),
+    });
     if (!validation.ok) {
       const error = new Error(validation.message);
       error.code = 'INVALID_OUTPUT';
       throw error;
     }
+    const contextSelection = validation.contextSelection || { usedRecordIds: [], excluded: [] };
     const now = new Date().toISOString();
     const stored = {
       schema_version: 1,
@@ -177,12 +249,32 @@ async function runInferenceJob({
         model: config.model,
         resolved_model: response.model || config.model,
         prompt_version: PROMPT_VERSION,
+        preprocess_prompt_version: PREPROCESS_PROMPT_VERSION,
         evidence_version: bundle.version,
+      },
+      preprocess: {
+        skipped: preprocess.skipped,
+        prompt_version: PREPROCESS_PROMPT_VERSION,
+        model: preprocess.model,
+        usage: preprocess.usage,
+        summarized_count: summaries.length,
+        ignored_count: preprocess.ignored.length,
+        ignored: preprocess.ignored,
+      },
+      context_selection: {
+        used_record_ids: contextSelection.usedRecordIds,
+        excluded: contextSelection.excluded,
       },
       evidence: {
         bundle_sha256: preview.bundleSha256,
         capture_state: preview.captureState,
+        has_code_changes: preview.hasCodeChanges === true,
         record_count: preview.recordCount ?? recordIds.length,
+        discussion_candidates: preview.discussionCandidateCount || 0,
+        discussion_turns_summarized: summaries.length,
+        discussion_turns_preprocess_ignored: preprocess.ignored.length,
+        discussion_turns_selected: contextSelection.usedRecordIds.length,
+        discussion_turns_excluded_by_inference: contextSelection.excluded.length,
         repository_names: preview.repositoryNames || [],
         changed_files: preview.changedFiles,
         included_files: preview.includedFiles,
@@ -231,6 +323,18 @@ async function generateInferenceState({
       config: runningJob.publicConfig,
     };
   }
+  const evidence = await buildEvidenceBundle(captureV1Directory, space, groupRecordIds, {
+    discussionRecordIds: found.contextRecordIds,
+  });
+  if (!evidence.ok) return evidence;
+  const bundle = evidence.bundle;
+  if (!bundle.hasCodeChanges) {
+    return {
+      ok: false,
+      code: 'NO_CODE_CHANGES',
+      message: '这条记录没有捕获到可发送的代码变更证据（diff 或未跟踪文件），不生成推断。',
+    };
+  }
   const config = await getInferenceConfig(userDataDirectory);
   const publicConfig = getPublicInferenceConfig(config);
   if (!config.apiKey) {
@@ -240,13 +344,6 @@ async function generateInferenceState({
       message: '尚未配置第三方 AI：请在设置中填写模型 ID 和 API Key，或设置环境变量 WHYWEAVE_INFERENCE_API_KEY 后重启应用。',
       config: publicConfig,
     };
-  }
-  const evidence = await buildEvidenceBundle(captureV1Directory, space, groupRecordIds);
-  if (!evidence.ok) return evidence;
-  const bundle = evidence.bundle;
-  if (!bundle.userPrompt.trim() && !bundle.finalReply.trim()
-    && bundle.diffs.length === 0 && bundle.untrackedFiles.length === 0) {
-    return { ok: false, message: '这条记录及其关联记录没有可用于推断的用户输入、最终回复或代码变更。' };
   }
   if (containsSecret(bundle)) {
     return {

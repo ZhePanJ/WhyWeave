@@ -124,3 +124,6 @@ dist
 dist/
 hook/release/
 qoder.sh
+
+# Generated Tree-sitter assets
+assets/tree-sitter/

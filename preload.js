@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('whyWeave', {
   createSpace: (space) => ipcRenderer.invoke('spaces:create', space),
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
   openSpace: (directoryName) => ipcRenderer.invoke('spaces:open', directoryName),
+  getNavigationState: () => ipcRenderer.invoke('navigation:get'),
+  saveNavigationState: (payload) => ipcRenderer.send('navigation:save', payload),
   removeSpace: (space) => ipcRenderer.invoke('spaces:remove', space),
   listDirectory: (payload) => ipcRenderer.invoke('reader:list-directory', payload),
   readFile: (payload) => ipcRenderer.invoke('reader:read-file', payload),
@@ -30,9 +32,35 @@ contextBridge.exposeInMainWorld('whyWeave', {
   installHooks: (clientIds) => ipcRenderer.invoke('hooks:install', clientIds),
   reinstallHooks: (clientIds) => ipcRenderer.invoke('hooks:reinstall', clientIds),
   dismissHookOnboarding: () => ipcRenderer.invoke('hooks:dismiss-onboarding'),
-  onOpenHookSettings: (callback) => {
-    const listener = () => callback();
-    ipcRenderer.on('hooks:open-settings', listener);
-    return () => ipcRenderer.removeListener('hooks:open-settings', listener);
+  onOpenSettings: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('settings:open', listener);
+    return () => ipcRenderer.removeListener('settings:open', listener);
+  },
+  getIndexStatus: (payload) => ipcRenderer.invoke('index:status', payload),
+  getSpaceIndexStatus: (payload) => ipcRenderer.invoke('index:space-status', payload),
+  openIndexRepository: (payload) => ipcRenderer.invoke('index:open', payload),
+  startIndexing: (payload) => ipcRenderer.invoke('index:start', payload),
+  refreshIndexing: (payload) => ipcRenderer.invoke('index:refresh', payload),
+  cancelIndexing: (payload) => ipcRenderer.invoke('index:cancel', payload),
+  getIndexDeclarations: (payload) => ipcRenderer.invoke('index:declarations', payload),
+  getIndexReferences: (payload) => ipcRenderer.invoke('index:references', payload),
+  getIndexCandidates: (payload) => ipcRenderer.invoke('index:candidates', payload),
+  getIndexCallHierarchy: (payload) => ipcRenderer.invoke('index:call-hierarchy', payload),
+  getIndexDependencies: (payload) => ipcRenderer.invoke('index:dependencies', payload),
+  findIndexSymbols: (payload) => ipcRenderer.invoke('index:symbols', payload),
+  createTerminal: (payload) => ipcRenderer.invoke('terminal:create', payload),
+  writeTerminal: (payload) => ipcRenderer.send('terminal:write', payload),
+  resizeTerminal: (payload) => ipcRenderer.send('terminal:resize', payload),
+  disposeTerminal: (payload) => ipcRenderer.send('terminal:dispose', payload),
+  onTerminalData: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('terminal:data', listener);
+    return () => ipcRenderer.removeListener('terminal:data', listener);
+  },
+  onTerminalExit: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('terminal:exit', listener);
+    return () => ipcRenderer.removeListener('terminal:exit', listener);
   },
 });
