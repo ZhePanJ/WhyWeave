@@ -2307,6 +2307,7 @@ async function ensureReaderEditor() {
   });
   if (typeof monacoEditor.onDidScrollChange === 'function') {
     monacoEditor.onDidScrollChange(() => {
+      storeActiveReaderScroll();
       scheduleNavigationStateSave();
     });
   }
@@ -3513,13 +3514,17 @@ async function openReaderRepositoryForTab(tab, space) {
   void refreshReaderIndexForActiveTab();
 }
 
+// 切换到指定阅读器标签，保存离开标签的滚动位置并恢复目标标签的滚动位置。
+// 输入：key 标签键；输出：无。
 function activateReaderTab(key) {
   const tab = openReaderTabs.find((item) => item.key === key);
   if (!tab) return;
+  const previousKey = activeReaderTabKey;
+  if (previousKey && previousKey !== key) storeActiveReaderScroll();
   activeReaderTabKey = key;
   if (monacoEditor) {
-    monacoEditor.setModel(tab.model);
-    monacoEditor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+    if (monacoEditor.getModel() !== tab.model) monacoEditor.setModel(tab.model);
+    applyReaderScrollPosition({ scrollTop: tab.scrollTop, scrollLeft: tab.scrollLeft });
   }
   readerEmpty.hidden = true;
   readerStatusPath.textContent = `${tab.repositoryName} / ${tab.entry.path}`;
@@ -3547,6 +3552,7 @@ function closeReaderTab(key) {
     else showReaderEmptyState();
   } else {
     renderReaderTabs();
+    scheduleNavigationStateSave();
   }
   hideReaderTabMenu();
 }
@@ -3704,6 +3710,8 @@ async function openReaderFile(repositoryIndex, entry, location = null) {
       size: result.size,
       repositoryIndex,
       repositoryName: getRepositoryName(space.repositories[repositoryIndex].path),
+      scrollTop: 0,
+      scrollLeft: 0,
     };
     openReaderTabs.push(tab);
     activateReaderTab(key);
@@ -4467,6 +4475,16 @@ function endTerminalResize(event) {
   scheduleTerminalFit();
 }
 
+// 把当前激活阅读器标签的滚动偏移记录到标签自身，便于切换标签与多标签恢复。
+// 输入：无；输出：无。
+function storeActiveReaderScroll() {
+  const tab = getActiveReaderTab();
+  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  const scroll = getReaderScrollState();
+  tab.scrollTop = scroll.scrollTop;
+  tab.scrollLeft = scroll.scrollLeft;
+}
+
 // 读取当前激活阅读器标签的滚动位置，兼容 getScrollTop/getScrollLeft 与 getScrollPosition。
 // 输入：无；输出：{ scrollTop, scrollLeft }。
 function getReaderScrollState() {
@@ -4500,6 +4518,8 @@ function applyReaderScrollPosition(position) {
   if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
   const scrollTop = Math.max(0, Number(position?.scrollTop) || 0);
   const scrollLeft = Math.max(0, Number(position?.scrollLeft) || 0);
+  tab.scrollTop = Math.round(scrollTop);
+  tab.scrollLeft = Math.round(scrollLeft);
   const apply = () => {
     if (!monacoEditor || monacoEditor.getModel() !== tab.model || activeReaderTabKey !== tab.key) {
       return;
@@ -4515,7 +4535,7 @@ function applyReaderScrollPosition(position) {
   requestAnimationFrame(apply);
 }
 
-// 根据当前空间、工作区页面、变更详情与阅读器状态生成待持久化的页面位置快照。
+// 根据当前空间、工作区页面、变更详情与阅读器标签状态生成待持久化的页面位置快照。
 // 输入：无；输出：符合 navigation-state 结构的对象。
 function buildNavigationStateSnapshot() {
   const spaces = { ...(navigationState.spaces || {}) };
@@ -4523,13 +4543,22 @@ function buildNavigationStateSnapshot() {
   if (showSpace) {
     const directoryName = activeSpace.directoryName;
     const previous = spaces[directoryName] || { view: 'reader', changeRecordId: null, reader: null };
-    const tab = getActiveReaderTab();
+    const activeTab = getActiveReaderTab();
     let reader = previous.reader || null;
-    if (tab) {
-      reader = {
+    if (activeTab) {
+      storeActiveReaderScroll();
+      const tabs = openReaderTabs.map((tab) => ({
         repositoryIndex: tab.repositoryIndex,
         relativePath: tab.entry.path,
-        ...getReaderScrollState(),
+        scrollTop: Math.max(0, Math.round(Number(tab.scrollTop) || 0)),
+        scrollLeft: Math.max(0, Math.round(Number(tab.scrollLeft) || 0)),
+      }));
+      reader = {
+        repositoryIndex: activeTab.repositoryIndex,
+        relativePath: activeTab.entry.path,
+        scrollTop: Math.max(0, Math.round(Number(activeTab.scrollTop) || 0)),
+        scrollLeft: Math.max(0, Math.round(Number(activeTab.scrollLeft) || 0)),
+        tabs,
       };
     } else if (activeWorkspaceView === 'reader') {
       reader = null;
@@ -4591,7 +4620,7 @@ async function restoreChangeDetailLocation(space, recordId, restoreToken) {
   if (record) openChangeDetail(record, null);
 }
 
-// 按保存的页面位置恢复工作区视图，并在阅读器视图中重新打开文件与滚动位置。
+// 按保存的页面位置恢复工作区视图，并在阅读器视图中重新打开所有标签、激活原标签与滚动位置。
 // 输入：space 当前项目空间与 restoreToken 恢复令牌；输出：Promise。
 async function restoreSpaceViewLocation(space, restoreToken) {
   const saved = navigationState.spaces?.[space.directoryName] || null;
@@ -4622,12 +4651,36 @@ async function restoreSpaceViewLocation(space, restoreToken) {
     return;
   }
   if (typeof reader.relativePath !== 'string' || !reader.relativePath) return;
-  const entry = {
-    path: reader.relativePath,
-    name: reader.relativePath.split('/').at(-1),
-  };
-  const tab = await openReaderFile(reader.repositoryIndex, entry);
-  if (!tab || restoreToken !== navigationRestoreToken || activeSpace !== space) return;
+  const savedTabs = Array.isArray(reader.tabs) && reader.tabs.length > 0 ? reader.tabs : [reader];
+  for (const savedTab of savedTabs) {
+    if (
+      !savedTab
+      || !Number.isInteger(savedTab.repositoryIndex)
+      || savedTab.repositoryIndex < 0
+      || savedTab.repositoryIndex >= space.repositories.length
+    ) {
+      continue;
+    }
+    if (typeof savedTab.relativePath !== 'string' || !savedTab.relativePath) continue;
+    const entry = {
+      path: savedTab.relativePath,
+      name: savedTab.relativePath.split('/').at(-1),
+    };
+    const opened = await openReaderFile(savedTab.repositoryIndex, entry);
+    if (restoreToken !== navigationRestoreToken || activeSpace !== space) return;
+    if (!opened) continue;
+    opened.scrollTop = Math.max(0, Math.round(Number(savedTab.scrollTop) || 0));
+    opened.scrollLeft = Math.max(0, Math.round(Number(savedTab.scrollLeft) || 0));
+    if (activeReaderTabKey === opened.key) {
+      applyReaderScrollPosition({ scrollTop: opened.scrollTop, scrollLeft: opened.scrollLeft });
+    }
+  }
+  const activeKey = getReaderTabKey(reader.repositoryIndex, reader.relativePath);
+  const activeTab = openReaderTabs.find((tab) => tab.key === activeKey);
+  if (!activeTab) return;
+  activeTab.scrollTop = Math.max(0, Math.round(Number(reader.scrollTop) || 0));
+  activeTab.scrollLeft = Math.max(0, Math.round(Number(reader.scrollLeft) || 0));
+  activateReaderTab(activeKey);
   applyReaderScrollPosition(reader);
 }
 

@@ -58,6 +58,14 @@ test('normalizeNavigationState 保留合法条目并过滤非法字段', () => {
           relativePath: 'src/app.js',
           scrollTop: 120,
           scrollLeft: 0,
+          tabs: [
+            {
+              repositoryIndex: 1,
+              relativePath: 'src/app.js',
+              scrollTop: 120,
+              scrollLeft: 0,
+            },
+          ],
         },
       },
       'space-2': {
@@ -100,6 +108,14 @@ test('saveNavigationState 与 readNavigationState 往返保存页面位置并拒
             relativePath: 'README.md',
             scrollTop: 420,
             scrollLeft: 12,
+            tabs: [
+              {
+                repositoryIndex: 0,
+                relativePath: 'README.md',
+                scrollTop: 420,
+                scrollLeft: 12,
+              },
+            ],
           },
         },
       },
@@ -117,6 +133,53 @@ test('saveNavigationState 与 readNavigationState 往返保存页面位置并拒
   }
 });
 
+test('normalizeNavigationState 保留多个阅读器标签、过滤非法项并把激活标签补入标签列表', () => {
+  const normalized = normalizeNavigationState({
+    version: 1,
+    lastSpaceDirectoryName: 'space-multi',
+    spaces: {
+      'space-multi': {
+        view: 'reader',
+        changeRecordId: null,
+        reader: {
+          repositoryIndex: 0,
+          relativePath: 'pytest.ini',
+          scrollTop: 60,
+          scrollLeft: 0,
+          tabs: [
+            { repositoryIndex: 0, relativePath: 'alembic.ini', scrollTop: 12, scrollLeft: 0 },
+            { repositoryIndex: 0, relativePath: '../escape.ini', scrollTop: 5, scrollLeft: 0 },
+            { repositoryIndex: 0, relativePath: 'alembic.ini', scrollTop: 99, scrollLeft: 0 },
+            { repositoryIndex: 1, relativePath: 'pytest.ini', scrollTop: 60, scrollLeft: 0 },
+          ],
+        },
+      },
+      'space-missing-active': {
+        view: 'reader',
+        changeRecordId: null,
+        reader: {
+          repositoryIndex: 0,
+          relativePath: 'pytest.ini',
+          scrollTop: 30,
+          scrollLeft: 0,
+          tabs: [
+            { repositoryIndex: 0, relativePath: 'alembic.ini', scrollTop: 12, scrollLeft: 0 },
+          ],
+        },
+      },
+    },
+  });
+  assert.deepEqual(normalized.spaces['space-multi'].reader.tabs, [
+    { repositoryIndex: 0, relativePath: 'alembic.ini', scrollTop: 12, scrollLeft: 0 },
+    { repositoryIndex: 1, relativePath: 'pytest.ini', scrollTop: 60, scrollLeft: 0 },
+    { repositoryIndex: 0, relativePath: 'pytest.ini', scrollTop: 60, scrollLeft: 0 },
+  ]);
+  assert.deepEqual(normalized.spaces['space-missing-active'].reader.tabs, [
+    { repositoryIndex: 0, relativePath: 'alembic.ini', scrollTop: 12, scrollLeft: 0 },
+    { repositoryIndex: 0, relativePath: 'pytest.ini', scrollTop: 30, scrollLeft: 0 },
+  ]);
+});
+
 test('并发保存按调用顺序串行落盘，最后写入的状态生效', async () => {
   const userData = await createTempUserData();
   try {
@@ -127,7 +190,15 @@ test('并发保存按调用顺序串行落盘，最后写入的状态生效', as
         'space-1': {
           view: 'reader',
           changeRecordId: null,
-          reader: { repositoryIndex: 0, relativePath: 'a.js', scrollTop: 10, scrollLeft: 0 },
+          reader: {
+            repositoryIndex: 0,
+            relativePath: 'a.js',
+            scrollTop: 10,
+            scrollLeft: 0,
+            tabs: [
+              { repositoryIndex: 0, relativePath: 'a.js', scrollTop: 10, scrollLeft: 0 },
+            ],
+          },
         },
       },
     };
@@ -138,7 +209,16 @@ test('并发保存按调用顺序串行落盘，最后写入的状态生效', as
         'space-2': {
           view: 'change-detail',
           changeRecordId: 'record_123',
-          reader: { repositoryIndex: 1, relativePath: 'b.py', scrollTop: 88, scrollLeft: 0 },
+          reader: {
+            repositoryIndex: 1,
+            relativePath: 'b.py',
+            scrollTop: 88,
+            scrollLeft: 0,
+            tabs: [
+              { repositoryIndex: 0, relativePath: 'a.js', scrollTop: 10, scrollLeft: 0 },
+              { repositoryIndex: 1, relativePath: 'b.py', scrollTop: 88, scrollLeft: 0 },
+            ],
+          },
         },
       },
     };

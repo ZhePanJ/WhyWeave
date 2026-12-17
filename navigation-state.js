@@ -1,6 +1,6 @@
 // 创建时间：2026-12-17
 // 创建者：pj
-// 作用：持久化当前打开的页面位置，包括最近空间、工作区页面、变更详情记录以及阅读器文件与滚动位置。
+// 作用：持久化当前打开的页面位置，包括最近空间、工作区页面、变更详情记录以及阅读器标签与滚动位置。
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -10,6 +10,7 @@ const NAVIGATION_STATE_FILE = 'navigation-state.json';
 const NAVIGATION_VIEWS = new Set(['reader', 'change', 'change-detail', 'project-diff']);
 const RECORD_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_SPACES = 200;
+const MAX_READER_TABS = 50;
 const MAX_RELATIVE_PATH_LENGTH = 4096;
 const MAX_SCROLL_OFFSET = 1_000_000_000;
 
@@ -38,6 +39,7 @@ function normalizeReaderLocation(reader) {
     || relativePath.startsWith('/')
     || relativePath.includes('\0')
     || relativePath.includes('\\')
+    || relativePath.split('/').some((segment) => segment === '.' || segment === '..')
   ) {
     return null;
   }
@@ -51,6 +53,24 @@ function normalizeReaderLocation(reader) {
     scrollTop: normalizeScroll(reader.scrollTop),
     scrollLeft: normalizeScroll(reader.scrollLeft),
   };
+}
+
+// 规范化阅读器标签列表，过滤非法条目、去重并限制最大数量。
+// 输入：rawTabs 原始标签数组；输出：规范化标签数组。
+function normalizeReaderTabs(rawTabs) {
+  if (!Array.isArray(rawTabs)) return [];
+  const tabs = [];
+  const seenKeys = new Set();
+  for (const rawTab of rawTabs) {
+    if (tabs.length >= MAX_READER_TABS) break;
+    const tab = normalizeReaderLocation(rawTab);
+    if (!tab) continue;
+    const key = `${tab.repositoryIndex}:${tab.relativePath}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    tabs.push(tab);
+  }
+  return tabs;
 }
 
 // 生成空的页面位置状态，用于首次启动或状态文件损坏时回退。
@@ -82,10 +102,21 @@ function normalizeNavigationState(raw) {
       && RECORD_ID_PATTERN.test(entry.changeRecordId)
       ? entry.changeRecordId
       : null;
+    const activeReader = normalizeReaderLocation(entry.reader);
+    let reader = null;
+    if (activeReader) {
+      const tabs = normalizeReaderTabs(entry.reader.tabs);
+      const activeKey = `${activeReader.repositoryIndex}:${activeReader.relativePath}`;
+      if (!tabs.some((tab) => `${tab.repositoryIndex}:${tab.relativePath}` === activeKey)) {
+        if (tabs.length >= MAX_READER_TABS) tabs.pop();
+        tabs.push(activeReader);
+      }
+      reader = { ...activeReader, tabs };
+    }
     spaces[directoryName] = {
       view,
       changeRecordId,
-      reader: normalizeReaderLocation(entry.reader),
+      reader,
     };
     count += 1;
   }
