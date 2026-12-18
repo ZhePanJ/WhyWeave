@@ -36,6 +36,9 @@ const changeRepoSelect = document.getElementById('change-repo-select');
 const changeSearchInput = document.getElementById('change-search');
 const changeCaptionRange = document.getElementById('change-caption-range');
 const changeFilterTabs = [...document.querySelectorAll('[data-change-filter]')];
+const changeSectionTabs = [...document.querySelectorAll('[data-change-section-tab]')];
+const changeAuthorPanel = document.getElementById('change-tab-panel-author');
+const changeInferencePanel = document.getElementById('change-tab-panel-inference');
 const workspaceChangeDetail = document.getElementById('workspace-change-detail');
 const changeDetailBack = document.getElementById('change-detail-back');
 const changeDetailSpaceName = document.getElementById('change-detail-space-name');
@@ -91,6 +94,10 @@ const workspaceDiffStatus = document.getElementById('workspace-diff-status');
 const workspaceDiffBody = document.getElementById('workspace-diff-body');
 const workspaceDiffFoot = document.getElementById('workspace-diff-foot');
 const workspaceProjectDiffView = document.getElementById('workspace-project-diff');
+const workspaceMaterialsView = document.getElementById('workspace-materials');
+const workspaceMaterialsSpaceName = document.getElementById('workspace-materials-space-name');
+const branchIntentPanel = document.getElementById('branch-intent-panel');
+const projectMaterialsPanel = document.getElementById('project-materials-panel');
 const projectDiffSpaceName = document.getElementById('project-diff-space-name');
 const projectDiffRepoSelect = document.getElementById('project-diff-repo-select');
 const projectDiffBranchSelect = document.getElementById('project-diff-branch-select');
@@ -270,6 +277,7 @@ let changeFilter = 'all';
 let changeStatusFilter = 'all';
 let changeRepoFilter = 'all';
 let changeQuery = '';
+let activeChangeTab = 'author';
 let changeRequestToken = 0;
 let isChangeLoading = false;
 let changeErrorMessage = '';
@@ -830,6 +838,8 @@ function resetChangeView() {
   changeStatusFilter = 'all';
   changeRepoFilter = 'all';
   changeQuery = '';
+  activeChangeTab = 'author';
+  setChangeTab('author', { load: false });
   changeErrorMessage = '';
   isChangeLoading = false;
   lastChangeCard = null;
@@ -845,6 +855,23 @@ function resetChangeView() {
   });
   renderChangeRepoOptions();
   renderChangeRecords();
+}
+
+// 输入目标 Tab（author 或 inference）与可选 load=false，切换两个内容面板和 ARIA 状态，并在需要时加载对应数据。
+function setChangeTab(tab, options = {}) {
+  const next = tab === 'inference' ? 'inference' : 'author';
+  activeChangeTab = next;
+  changeSectionTabs.forEach((button) => {
+    const active = button.dataset.changeSectionTab === next;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  changeAuthorPanel.hidden = next !== 'author';
+  changeInferencePanel.hidden = next !== 'inference';
+  if (options.load === false || !activeSpace || workspaceChangeView.hidden) return;
+  if (next === 'inference') mountBranchIntent('change');
+  else void loadChangeRecords();
 }
 
 // 从主进程读取当前空间的编码记录；已有列表时静默刷新，切换空间后丢弃过期结果。
@@ -2273,18 +2300,56 @@ function closeChangeDetail() {
   if (lastChangeCard?.isConnected) lastChangeCard.focus({ preventScroll: true });
 }
 
+// 挂载分支意图推断/项目资料界面控制器，并只在变更理解视图加载时刷新对应面板。
+function mountBranchIntent(view) {
+  if (!activeSpace || !window.WhyWeaveBranchIntent?.mount) return;
+  window.WhyWeaveBranchIntent.mount({
+    view,
+    space: activeSpace,
+    api: window.whyWeave,
+    translate: tr,
+    changeContainer: branchIntentPanel,
+    materialsContainer: projectMaterialsPanel,
+    openCodeLocation: openIntentCodeLocation,
+  });
+}
+
+// 输入证据或代码引用定位，匹配当前空间的仓库索引并在阅读器中打开对应文件与起始行。
+async function openIntentCodeLocation(location) {
+  if (!activeSpace || !location || typeof location.path !== 'string' || !location.path) return;
+  const repos = Array.isArray(activeSpace.repositories) ? activeSpace.repositories : [];
+  const normalizedRoot = typeof location.repoRoot === 'string' ? location.repoRoot : '';
+  const rootKey = normalizedRoot ? getRepositoryKey(normalizedRoot) : '';
+  let repositoryIndex = repos.findIndex((repo) => getRepositoryKey(repo.path) === rootKey);
+  if (repositoryIndex < 0 && normalizedRoot) {
+    const targetName = getRepositoryName(normalizedRoot);
+    repositoryIndex = repos.findIndex((repo) => getRepositoryName(repo.path) === targetName);
+  }
+  if (repositoryIndex < 0 && repos.length === 1) repositoryIndex = 0;
+  if (repositoryIndex < 0 || repositoryIndex >= repos.length) return;
+  const lineStart = Number.isFinite(Number(location.lineStart)) ? Math.max(1, Number(location.lineStart)) : 1;
+  setWorkspaceView('reader');
+  await openReaderFile(
+    repositoryIndex,
+    { path: location.path, name: location.path.split('/').at(-1) || location.path },
+    { startRow: lineStart - 1, startColumn: 0 },
+  );
+}
+
 // 在文件阅读器、变更理解列表/详情和项目变更之间切换；详情页沿用“变更理解”的导航高亮。
 function setWorkspaceView(view) {
   const showReader = view === 'reader';
   const showChangeList = view === 'change';
   const showChangeDetail = view === 'change-detail';
   const showProjectDiff = view === 'project-diff';
+  const showProjectMaterials = view === 'project-materials';
   activeWorkspaceView = view;
   if (!showChangeDetail) closeDiffDrawer({ restoreFocus: false });
   readerView.hidden = !showReader;
   workspaceChangeView.hidden = !showChangeList;
   workspaceChangeDetail.hidden = !showChangeDetail;
   workspaceProjectDiffView.hidden = !showProjectDiff;
+  workspaceMaterialsView.hidden = !showProjectMaterials;
   const railView = showChangeDetail ? 'change' : view;
   workspaceViewButtons.forEach((button) => {
     const isActive = button.dataset.workspaceView === railView;
@@ -2293,7 +2358,8 @@ function setWorkspaceView(view) {
     else button.removeAttribute('aria-current');
   });
   if (showReader && monacoEditor) monacoEditor.layout();
-  if (showChangeList) void loadChangeRecords();
+  if (showChangeList) setChangeTab(activeChangeTab);
+  if (showProjectMaterials) mountBranchIntent('materials');
   if (showChangeDetail) {
     workspaceChangeDetail.scrollTop = 0;
     workspaceChangeDetail.focus({ preventScroll: true });
@@ -4702,6 +4768,11 @@ async function restoreSpaceViewLocation(space, restoreToken) {
     void loadChangeRecords();
     return;
   }
+  if (savedView === 'project-materials') {
+    setWorkspaceView('project-materials');
+    void loadChangeRecords();
+    return;
+  }
   setWorkspaceView('reader');
   void loadChangeRecords();
   const reader = saved?.reader;
@@ -4787,6 +4858,7 @@ async function renderSpaceView(space) {
     readerExplorerName.title = space.name;
     workspaceChangeSpaceName.textContent = space.name;
     projectDiffSpaceName.textContent = space.name;
+    workspaceMaterialsSpaceName.textContent = space.name;
     activeSpace = space;
     activeWorkspaceView = 'reader';
     resetReader();
@@ -5060,7 +5132,7 @@ function fillLlmSettingsForm(config, defaults) {
   llmBaseUrlInput.value = merged.baseUrl || '';
   llmModelInput.value = merged.model || '';
   llmTemperatureInput.value = String(merged.temperature ?? 0.2);
-  llmMaxTokensInput.value = String(merged.maxTokens ?? 1500);
+  llmMaxTokensInput.value = String(merged.maxTokens ?? 4096);
   llmTimeoutInput.value = String(merged.timeoutMs ?? 300000);
   llmResponseFormatInput.checked = merged.responseFormat !== false;
   llmDisableThinkingInput.checked = merged.disableThinking === true;
@@ -5140,7 +5212,7 @@ function updateLlmSettingsBusyState() {
 function resetLlmRecommendedParams() {
   const defaults = llmSettingsDefaults || {};
   llmTemperatureInput.value = String(defaults.temperature ?? 0.2);
-  llmMaxTokensInput.value = String(defaults.maxTokens ?? 1500);
+  llmMaxTokensInput.value = String(defaults.maxTokens ?? 4096);
   llmTimeoutInput.value = String(defaults.timeoutMs ?? 300000);
   llmResponseFormatInput.checked = defaults.responseFormat !== false;
   llmDisableThinkingInput.checked = defaults.disableThinking === true;
@@ -5534,6 +5606,25 @@ workspaceDiffNext.addEventListener('click', () => {
 });
 workspaceDiffDrawer.addEventListener('keydown', trapDiffDrawerFocus);
 
+changeSectionTabs.forEach((button) => {
+  button.addEventListener('click', () => {
+    setChangeTab(button.dataset.changeSectionTab);
+  });
+  button.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = changeSectionTabs.indexOf(button);
+    let nextIndex = index;
+    if (event.key === 'ArrowLeft') nextIndex = (index - 1 + changeSectionTabs.length) % changeSectionTabs.length;
+    else if (event.key === 'ArrowRight') nextIndex = (index + 1) % changeSectionTabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = changeSectionTabs.length - 1;
+    const nextButton = changeSectionTabs[nextIndex];
+    nextButton.focus();
+    setChangeTab(nextButton.dataset.changeSectionTab);
+  });
+});
+
 changeFilterTabs.forEach((button) => {
   button.addEventListener('click', () => {
     changeFilter = button.dataset.changeFilter;
@@ -5753,6 +5844,7 @@ window.addEventListener('beforeunload', () => {
   if (!openWelcomeOnStartup || hasEnteredSpaceInWindow) {
     flushNavigationStateSave();
   }
+  window.WhyWeaveBranchIntent?.dispose?.();
   for (const session of terminalSessions) {
     try {
       window.whyWeave?.disposeTerminal?.({ id: session.id });

@@ -31,6 +31,18 @@ contextBridge.exposeInMainWorld('whyWeave', {
     ipcRenderer.on('inferences:updated', listener);
     return () => ipcRenderer.removeListener('inferences:updated', listener);
   },
+  previewIntentScope: (payload) => ipcRenderer.invoke('intent:scope:preview', payload),
+  getIntentInference: (payload) => ipcRenderer.invoke('intent:inference:get', payload),
+  generateIntentInference: (payload) => ipcRenderer.invoke('intent:inference:generate', payload),
+  cancelIntentInference: (payload) => ipcRenderer.invoke('intent:inference:cancel', payload),
+  listIntentMaterials: (payload) => ipcRenderer.invoke('intent:materials:list', payload),
+  uploadIntentMaterials: (payload) => ipcRenderer.invoke('intent:materials:upload', payload),
+  deleteIntentMaterial: (payload) => ipcRenderer.invoke('intent:materials:delete', payload),
+  onIntentInferenceUpdated: (callback) => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('intent:inference:updated', listener);
+    return () => ipcRenderer.removeListener('intent:inference:updated', listener);
+  },
   detectHookTools: () => ipcRenderer.invoke('hooks:detect'),
   installHooks: (clientIds) => ipcRenderer.invoke('hooks:install', clientIds),
   reinstallHooks: (clientIds) => ipcRenderer.invoke('hooks:reinstall', clientIds),

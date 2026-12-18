@@ -15,7 +15,7 @@ const INFERENCE_DEFAULTS = Object.freeze({
   baseUrl: 'https://api.openai.com/v1',
   model: 'gpt-4o-mini',
   temperature: 0.2,
-  maxTokens: 1500,
+  maxTokens: 4096,
   timeoutMs: 300000,
   responseFormat: true,
   disableThinking: false,
@@ -329,7 +329,7 @@ function buildRequestBody(prompts, config) {
   return body;
 }
 
-// 调用 OpenAI 兼容接口并返回模型文本与用量；超时、取消和 HTTP 错误统一转换为带 code 的错误。
+// 调用 OpenAI 兼容接口并返回模型文本、用量与 finish_reason；超时、取消和 HTTP 错误统一转换为带 code 的错误。
 async function requestInference(prompts, config, externalSignal) {
   const controller = new AbortController();
   let timedOut = false;
@@ -380,6 +380,9 @@ async function requestInference(prompts, config, externalSignal) {
     if (typeof content !== 'string' || content.trim().length === 0) {
       throw createProviderError('PROVIDER_EMPTY_RESPONSE', '模型没有返回有效内容。');
     }
+    const finishReason = typeof data?.choices?.[0]?.finish_reason === 'string'
+      ? data.choices[0].finish_reason
+      : null;
     return {
       content,
       model: typeof data.model === 'string' ? data.model : config.model,
@@ -389,6 +392,7 @@ async function requestInference(prompts, config, externalSignal) {
           outputTokens: Number.isFinite(data.usage.completion_tokens) ? data.usage.completion_tokens : null,
         }
         : null,
+      finishReason,
     };
   } catch (error) {
     if (error.code && String(error.code).startsWith('PROVIDER_')) throw error;

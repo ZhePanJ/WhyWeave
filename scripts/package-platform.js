@@ -203,7 +203,16 @@ function runElectronBuilder(builderCli, target, options, configPath) {
   runCommand(process.execPath, args, { cwd: ROOT_DIR });
 }
 
-// 入口：解析目标、校验工具链、构建 Hook sidecar、生成临时配置并执行 electron-builder，结束后清理临时配置。
+// 编译 intent/ TypeScript 主进程与渲染进程产物，确保打包使用最新编译结果。
+function buildIntent() {
+  console.log('编译 intent TypeScript...');
+  const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  runCommand(npmCommand, ['run', 'intent:build'], {
+    shell: process.platform === 'win32',
+  });
+}
+
+// 入口：解析目标、校验工具链、编译 intent、构建 Hook sidecar、生成临时配置并执行 electron-builder，结束后清理临时配置。
 function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -214,6 +223,7 @@ function main() {
   const builderCli = resolveBuilderCli();
   console.log('准备 Tree-sitter 资源...');
   runCommand(process.execPath, [path.join(ROOT_DIR, 'scripts', 'prepare-grammars.js')]);
+  buildIntent();
   ensureHookDependencies();
   const { stagingDir, hookPath } = buildHook(target);
   const { configPath, outputDir } = createBuilderConfig(target, stagingDir);

@@ -127,3 +127,6 @@ qoder.sh
 
 # Generated Tree-sitter assets
 assets/tree-sitter/
+
+# Intent TypeScript build output
+intent/dist/

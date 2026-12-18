@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "None",
+    "lib": ["ES2020", "DOM"],
+    "strict": true,
+    "skipLibCheck": true,
+    "outFile": "dist/renderer/branch-intent-ui.js"
+  },
+  "include": ["src/shared/**/*.d.ts", "src/renderer/**/*.ts"]
+}

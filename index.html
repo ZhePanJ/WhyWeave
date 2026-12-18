@@ -15,6 +15,7 @@
     <script src="node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
     <script src="node_modules/monaco-editor/min/vs/loader.js"></script>
     <script src="i18n.js" defer></script>
+    <script src="intent/dist/renderer/branch-intent-ui.js" defer></script>
     <script src="renderer.js" defer></script>
   </head>
   <body>
@@ -521,7 +522,13 @@
                   <path d="M18 8.5a9 9 0 0 1-9 9" />
                 </svg>
               </button>
-              <button class="workspace-rail-button" type="button" data-tooltip="项目资料" aria-label="项目资料">
+              <button
+                class="workspace-rail-button"
+                type="button"
+                data-tooltip="项目资料"
+                aria-label="项目资料"
+                data-workspace-view="project-materials"
+              >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
                   <path d="M14 3v6h6" />
@@ -658,85 +665,118 @@
                     </div>
                     <h1>作者说明与推断</h1>
                     <div class="workspace-subheading">
-                      按时间倒序查看编码 AI 留下的实现说明。没有作者说明的记录，可以选择基于本轮上下文生成独立推断。纯讨论与提交记录不单独展示，会合并到相邻的代码变更记录。
+                      查看编码 AI 留下的作者说明，或使用第三方 AI 基于当前分支代码与项目资料生成意图推断。
                     </div>
                     <div class="workspace-subheading workspace-snapshot-note">
                       变更理解中的代码 diff 来自改动时捕获的快照，不代表当前最新代码。
                     </div>
-                    <div class="workspace-list-stats">
-                      <span class="workspace-stat-chip" id="change-stat-total">0 条编码记录</span>
-                      <span class="workspace-stat-chip" id="change-stat-author">0 条有作者说明</span>
-                      <span class="workspace-stat-chip" id="change-stat-missing">0 条未捕获</span>
-                    </div>
                   </div>
                 </section>
 
-                <div class="workspace-list-toolbar">
-                  <div class="workspace-filter-tabs" role="tablist" aria-label="记录筛选">
-                    <button
-                      class="workspace-filter-tab active"
-                      type="button"
-                      role="tab"
-                      aria-selected="true"
-                      data-change-filter="all"
-                    >
-                      全部记录 <span id="change-count-all">0</span>
-                    </button>
-                    <button
-                      class="workspace-filter-tab"
-                      type="button"
-                      role="tab"
-                      aria-selected="false"
-                      data-change-filter="author"
-                    >
-                      有作者说明 <span id="change-count-author">0</span>
-                    </button>
-                    <button
-                      class="workspace-filter-tab"
-                      type="button"
-                      role="tab"
-                      aria-selected="false"
-                      data-change-filter="missing"
-                    >
-                      未捕获 <span id="change-count-missing">0</span>
-                    </button>
+                <div class="workspace-section-tabs" role="tablist" aria-label="变更理解内容">
+                  <button
+                    class="workspace-section-tab active"
+                    id="change-tab-author"
+                    type="button"
+                    role="tab"
+                    aria-selected="true"
+                    aria-controls="change-tab-panel-author"
+                    data-change-section-tab="author"
+                  >
+                    作者说明
+                  </button>
+                  <button
+                    class="workspace-section-tab"
+                    id="change-tab-inference"
+                    type="button"
+                    role="tab"
+                    aria-selected="false"
+                    aria-controls="change-tab-panel-inference"
+                    tabindex="-1"
+                    data-change-section-tab="inference"
+                  >
+                    推断
+                  </button>
+                </div>
+
+                <div class="workspace-section-panel" id="change-tab-panel-author" role="tabpanel" aria-labelledby="change-tab-author">
+                  <div class="workspace-list-stats">
+                    <span class="workspace-stat-chip" id="change-stat-total">0 条编码记录</span>
+                    <span class="workspace-stat-chip" id="change-stat-author">0 条有作者说明</span>
+                    <span class="workspace-stat-chip" id="change-stat-missing">0 条未捕获</span>
                   </div>
-                  <div class="workspace-list-tools">
-                    <select class="workspace-list-select" id="change-status-select" aria-label="按状态过滤">
-                      <option value="all">全部状态</option>
-                      <option value="unread">待查看</option>
-                      <option value="viewed">已查看</option>
-                      <option value="unconfirmed">待确认说明</option>
-                      <option value="confirmed">已确认说明</option>
-                    </select>
-                    <select class="workspace-list-select" id="change-repo-select" aria-label="筛选仓库">
-                      <option value="all">所有仓库</option>
-                    </select>
-                    <input
-                      class="workspace-list-search"
-                      id="change-search"
-                      type="search"
-                      placeholder="搜索说明、文件…"
-                      aria-label="搜索说明或文件"
-                      autocomplete="off"
-                      spellcheck="false"
-                    >
+
+                  <div class="workspace-list-toolbar">
+                    <div class="workspace-filter-tabs" role="tablist" aria-label="记录筛选">
+                      <button
+                        class="workspace-filter-tab active"
+                        type="button"
+                        role="tab"
+                        aria-selected="true"
+                        data-change-filter="all"
+                      >
+                        全部记录 <span id="change-count-all">0</span>
+                      </button>
+                      <button
+                        class="workspace-filter-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        data-change-filter="author"
+                      >
+                        有作者说明 <span id="change-count-author">0</span>
+                      </button>
+                      <button
+                        class="workspace-filter-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        data-change-filter="missing"
+                      >
+                        未捕获 <span id="change-count-missing">0</span>
+                      </button>
+                    </div>
+                    <div class="workspace-list-tools">
+                      <select class="workspace-list-select" id="change-status-select" aria-label="按状态过滤">
+                        <option value="all">全部状态</option>
+                        <option value="unread">待查看</option>
+                        <option value="viewed">已查看</option>
+                        <option value="unconfirmed">待确认说明</option>
+                        <option value="confirmed">已确认说明</option>
+                      </select>
+                      <select class="workspace-list-select" id="change-repo-select" aria-label="筛选仓库">
+                        <option value="all">所有仓库</option>
+                      </select>
+                      <input
+                        class="workspace-list-search"
+                        id="change-search"
+                        type="search"
+                        placeholder="搜索说明、文件…"
+                        aria-label="搜索说明或文件"
+                        autocomplete="off"
+                        spellcheck="false"
+                      >
+                    </div>
+                  </div>
+
+                  <div class="workspace-list-caption">
+                    <span><strong>最近的编码记录</strong>　·　按 Hook 捕获时间倒序</span>
+                    <span id="change-caption-range"></span>
+                  </div>
+
+                  <div class="workspace-record-list" id="change-record-list" hidden></div>
+
+                  <div class="workspace-empty-state" id="change-empty-state">
+                    还没有捕获到编码记录。使用 AI 编码工具完成一轮会话后，作者说明与推断会显示在这里。
+                  </div>
+
+                  <div class="workspace-footnote">
+                    作者说明是编码 AI 留下的自述；代码 diff 基于改动时捕获的快照；WhyWeave 推断会单独标明来源和证据，生成时先由 AI 过滤明显无关的前置讨论并生成摘要，再结合代码 diff 筛除无关摘要后推断。
                   </div>
                 </div>
 
-                <div class="workspace-list-caption">
-                  <span><strong>最近的编码记录</strong>　·　按 Hook 捕获时间倒序</span>
-                  <span id="change-caption-range"></span>
-                </div>
-
-                <div class="workspace-record-list" id="change-record-list" hidden></div>
-
-                <div class="workspace-empty-state" id="change-empty-state">
-                  还没有捕获到编码记录。使用 AI 编码工具完成一轮会话后，作者说明与推断会显示在这里。
-                </div>
-
-                <div class="workspace-footnote">
-                  作者说明是编码 AI 留下的自述；代码 diff 基于改动时捕获的快照；WhyWeave 推断会单独标明来源和证据，生成时先由 AI 过滤明显无关的前置讨论并生成摘要，再结合代码 diff 筛除无关摘要后推断。
+                <div class="workspace-section-panel" id="change-tab-panel-inference" role="tabpanel" aria-labelledby="change-tab-inference" hidden>
+                  <div class="branch-intent-panel" id="branch-intent-panel"></div>
                 </div>
               </div>
             </div>
@@ -886,6 +926,25 @@
                 </div>
 
                 <div class="workspace-detail-footnote">WhyWeave 整理实现意图和依据，帮助你理解代码。</div>
+              </div>
+            </div>
+
+            <div class="workspace-materials" id="workspace-materials" hidden>
+              <div class="workspace-page">
+                <section class="workspace-page-heading">
+                  <div class="workspace-list-intro">
+                    <div class="workspace-eyebrow">
+                      <span class="workspace-eyebrow-dot" aria-hidden="true"></span>
+                      <span class="workspace-change-space-name" id="workspace-materials-space-name">项目空间</span>
+                      <span>·</span> 项目资料
+                    </div>
+                    <h1>项目资料</h1>
+                    <div class="workspace-subheading">
+                      上传 Markdown 需求或方案，作为分支意图推断的文档证据。资料仅保存在当前项目空间的本机目录中。
+                    </div>
+                  </div>
+                </section>
+                <div id="project-materials-panel"></div>
               </div>
             </div>
 

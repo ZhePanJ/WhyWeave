@@ -6,9 +6,9 @@
   "description": "WhyWeave code change understanding desktop app",
   "main": "main.js",
   "scripts": {
-    "prestart": "npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
+    "prestart": "npm run intent:build && npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
     "start": "electron .",
-    "pretest": "npm run grammars:prepare",
+    "pretest": "npm run intent:build && npm run grammars:prepare",
     "test": "node --test \"tests/**/*.test.js\"",
     "grammars:prepare": "node scripts/prepare-grammars.js",
     "grammars:update": "node scripts/update-grammars.js",
@@ -20,7 +20,9 @@
     "package:mac:arm64": "node scripts/package-platform.js --platform mac --arch arm64",
     "package:mac:x64": "node scripts/package-platform.js --platform mac --arch x64",
     "package:win": "node scripts/package-platform.js --platform win --arch x64",
-    "package:linux": "node scripts/package-platform.js --platform linux --arch x64"
+    "package:linux": "node scripts/package-platform.js --platform linux --arch x64",
+    "intent:build": "tsc -p intent/tsconfig.json && tsc -p intent/tsconfig.renderer.json",
+    "intent:typecheck": "tsc -p intent/tsconfig.json --noEmit && tsc -p intent/tsconfig.renderer.json --noEmit"
   },
   "build": {
     "appId": "com.whyweave.desktop",
@@ -56,6 +58,7 @@
       "styles.css",
       "package.json",
       "inference/**",
+      "intent/dist/**",
       "code-index/**",
       "terminal/**",
       "node_modules/monaco-editor/min/**",
@@ -63,6 +66,7 @@
       "node_modules/@xterm/xterm/lib/xterm.js",
       "node_modules/@xterm/addon-fit/lib/addon-fit.js",
       "!hook/**",
+      "!intent/src/**",
       "!tests/**",
       "!spec/**",
       "!tasks/**"
@@ -83,7 +87,9 @@
   },
   "devDependencies": {
     "electron": "^45.7.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.9.3",
+    "@types/node": "^24.19.5"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

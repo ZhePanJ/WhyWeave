@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const NAVIGATION_STATE_VERSION = 1;
 const NAVIGATION_STATE_FILE = 'navigation-state.json';
-const NAVIGATION_VIEWS = new Set(['reader', 'change', 'change-detail', 'project-diff']);
+const NAVIGATION_VIEWS = new Set(['reader', 'change', 'change-detail', 'project-diff', 'project-materials']);
 const RECORD_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_SPACES = 200;
 const MAX_READER_TABS = 50;

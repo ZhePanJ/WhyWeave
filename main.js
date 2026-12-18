@@ -34,6 +34,8 @@ const {
 const { IndexService } = require('./code-index/service');
 const { createIndexHandlers } = require('./code-index/ipc');
 const { registerTerminalIpc, disposeAllTerminals } = require('./terminal/service');
+const { createIntentRuntime } = require('./intent/dist/main/bootstrap');
+const { LegacyProviderAdapter, loadLegacyProviderModule } = require('./intent/dist/main/provider/legacy-adapter');
 
 app.setName('WhyWeave');
 
@@ -923,6 +925,43 @@ async function resolveSpaceRoots(directoryName) {
   }
 }
 
+let intentRuntimeInstance = null;
+
+// 向所有窗口广播分支意图推断状态更新，供渲染进程刷新运行/完成/失败/取消状态。
+function notifyIntentUpdate(update) {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('intent:inference:updated', update);
+  }
+}
+
+// 弹出文件选择对话框，仅允许用户选择 Markdown 项目资料；取消时返回 null。
+async function pickMarkdownFiles() {
+  const selection = await dialog.showOpenDialog({
+    title: mainT('选择 Markdown 项目资料'),
+    buttonLabel: mainT('上传'),
+    filters: [{ name: mainT('Markdown 文件'), extensions: ['md'] }],
+    properties: ['openFile', 'multiSelections'],
+  });
+  if (selection.canceled) return null;
+  return selection.filePaths || [];
+}
+
+// 延迟创建分支意图推断服务运行时，复用既有项目空间解析、采集目录和第三方模型配置适配器。
+function getIntentRuntime() {
+  if (intentRuntimeInstance) return intentRuntimeInstance;
+  const userDataDirectory = app.getPath('userData');
+  intentRuntimeInstance = createIntentRuntime({
+    userDataDirectory,
+    captureV1Directory: path.join(userDataDirectory, 'capture', 'v1'),
+    resolveSpaceRoots,
+    provider: new LegacyProviderAdapter(loadLegacyProviderModule(), userDataDirectory),
+    notify: notifyIntentUpdate,
+    ipcOptions: { pickFiles: pickMarkdownFiles },
+  });
+  intentRuntimeInstance.register(ipcMain);
+  return intentRuntimeInstance;
+}
+
 const indexHandlers = createIndexHandlers({
   service: getIndexService,
   resolveSpaceRepository: resolveSpaceRepositoryRoot,
@@ -1303,6 +1342,7 @@ function createWindow(options = {}) {
 
 app.whenReady().then(async () => {
   registerHookOnboardingIpc();
+  getIntentRuntime();
   await loadCurrentLanguage();
   const dockIconPath = process.platform === 'darwin' && fs.existsSync(APP_DOCK_ICON_PATH)
     ? APP_DOCK_ICON_PATH
@@ -1325,6 +1365,10 @@ app.on('window-all-closed', () => {
 let indexShutdownPromise = null;
 app.on('before-quit', (event) => {
   disposeAllTerminals();
+  if (intentRuntimeInstance) {
+    intentRuntimeInstance.dispose();
+    intentRuntimeInstance = null;
+  }
   if (indexEvictionTimer) {
     clearInterval(indexEvictionTimer);
     indexEvictionTimer = null;
