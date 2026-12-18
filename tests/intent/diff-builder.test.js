@@ -47,6 +47,26 @@ test('diff builder ignores lockfiles, extracts units, comments and commits', asy
   assert.equal(isIgnoredPath('src/app.js'), false);
 });
 
+test('comment collector skips markdown docs and ignore files', async () => {
+  const repo = path.join(makeTempDir(), 'comment-filter-repo');
+  createRepo(repo);
+  writeFile(repo, 'src/app.js', '// 旧注释\nconst value = 1;\n');
+  writeFile(repo, 'README.md', '# 旧文档\n');
+  writeFile(repo, '.gitignore', '# 旧忽略\n');
+  commitAll(repo, 'base');
+  git(repo, ['checkout', '-q', '-b', 'feature/comment-filter']);
+  writeFile(repo, 'src/app.js', '// 新的计算注释说明\nconst value = 2;\n');
+  writeFile(repo, 'README.md', '# 新文档\n');
+  writeFile(repo, '.gitignore', '# 新忽略\n');
+  commitAll(repo, 'update');
+  const scope = await resolveBranchScope('space-comment-filter', [repo]);
+  const diff = await buildBranchDiff(scope);
+  const comments = await collectCommentEvidence(diff);
+  assert.ok(comments.some((chunk) => chunk.path === 'src/app.js'));
+  assert.ok(!comments.some((chunk) => chunk.path === 'README.md'));
+  assert.ok(!comments.some((chunk) => chunk.path === '.gitignore'));
+});
+
 test('untracked files included only when requested', async () => {
   const repo = path.join(makeTempDir(), 'untracked-repo');
   createRepo(repo);

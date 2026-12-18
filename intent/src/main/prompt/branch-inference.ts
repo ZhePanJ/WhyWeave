@@ -1,11 +1,11 @@
 // 创建时间：2026-12-18
 // 创建者：pj
-// 作用：构造 branch-infer-v1 分支级意图推断提示词与带 Diff/证据的事实载荷。
+// 作用：构造 branch-infer-v4 分支级意图推断提示词与带 Diff/证据的事实载荷。
 
 import type { ChangeUnit } from '../git/change-units';
 import type { DiffBuildResult } from '../git/diff-builder';
 
-export const BRANCH_PROMPT_VERSION = 'branch-infer-v1';
+export const BRANCH_PROMPT_VERSION = 'branch-infer-v4';
 export const RESULT_VALIDATOR_VERSION = '1';
 
 export interface PromptEvidence {
@@ -61,6 +61,8 @@ const SYSTEM_PROMPT = `你是代码变更意图分析助手。你只能依据用
 5. 没有有效证据时必须使用 basis: "inference" 且 support: "none"，不能把猜测标为证据支持。
 6. code_refs 必须指向 <code_diff> 内出现的仓库、路径与新增行号/变更行范围。
 7. 截断、证据缺失或不可读时必须在 uncertainties 中说明。
+8. 当 <evidence> 中存在 type 为 project_doc 的项目资料证据且与变更相关时，必须优先引用对应 ev-* 支撑决策，不得忽略已提供的项目资料；只有资料确实与当前决策无关时才使用其他证据或 inference。
+9. 生成内容时必须尽量参考文档资料；只要某条决策参考或使用了文档资料，就必须在该决策的 evidence_refs 中填写对应文档的 ev-doc-* ID 作为引用，不得只写文档名称或概括内容而不附引用；存在相关 project_doc 时至少一条决策必须包含文档证据引用。
 
 输出要求：只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外解释。结构必须是：
 {
@@ -69,7 +71,6 @@ const SYSTEM_PROMPT = `你是代码变更意图分析助手。你只能依据用
   "summary": "变更内容与原因总结",
   "decisions": [
     {
-      "id": "d1",
       "text": "一条可验证的意图/实现决策",
       "basis": "evidence | mixed | inference",
       "support": "direct | indirect | conflict | none",
@@ -85,8 +86,10 @@ const SYSTEM_PROMPT = `你是代码变更意图分析助手。你只能依据用
 - basis 为 inference 时 support 必须为 none 且 evidence_refs 必须为空数组。
 - basis 为 evidence 或 mixed 时必须至少引用一个有效的 ev-* 证据。
 - high 置信度仅在无冲突、无关键截断且存在 direct 证据时使用。
-- decisions 最多 12 条，每条必须至少包含一个落在 Diff 范围内的 code_refs。
-- 不要输出摘录文本，证据摘录由服务端回填。`;
+- decisions 最多 6 条，按重要性取舍并合并同一目标或同一文件的决策；每条必须至少包含一个落在 Diff 范围内的 code_refs。
+- goal 不超过 60 字，summary 不超过 200 字；每条 decision 的 text 不超过 120 字，只写结论，不复述代码或证据原文。
+- 每条 decision 最多 2 个 code_refs、3 个 evidence_refs；引用文档资料时 evidence_refs 必须包含对应的 ev-doc-*，不要输出摘录文本，证据摘录由服务端回填。
+- uncertainties 最多 5 条，每条不超过 120 字；没有则输出空数组。`;
 
 // 输入分支范围、Diff 结果、变更单元与已校验证据块，构造发送给第三方模型的提示词。
 export function buildBranchInferencePrompts(
@@ -138,7 +141,7 @@ export function buildBranchInferencePrompts(
     })),
   };
   const payloadText = JSON.stringify(payload, null, 2).replace(/<\//g, '<\\/');
-  const user = `<code_diff>\n${payloadText}\n</code_diff>\n\n请严格依据上述标签中的 Diff 与证据输出 JSON。`;
+  const user = `<code_diff>\n${payloadText}\n</code_diff>\n\n请严格依据上述标签中的 Diff 与证据输出简洁 JSON。`;
   return { system: SYSTEM_PROMPT, user, payload, payloadText };
 }
 

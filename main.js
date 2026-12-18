@@ -36,6 +36,12 @@ const { createIndexHandlers } = require('./code-index/ipc');
 const { registerTerminalIpc, disposeAllTerminals } = require('./terminal/service');
 const { createIntentRuntime } = require('./intent/dist/main/bootstrap');
 const { LegacyProviderAdapter, loadLegacyProviderModule } = require('./intent/dist/main/provider/legacy-adapter');
+const { searchWorkspaceRepositories, normalizeSearchQuery } = require('./search/dist/main/repo-search');
+const {
+  readShortcutSettings,
+  saveShortcutSettings,
+  createDefaultShortcutSettings,
+} = require('./search/dist/main/shortcut-settings');
 
 app.setName('WhyWeave');
 
@@ -988,6 +994,40 @@ ipcMain.handle('navigation:get', async () => ({
 }));
 ipcMain.on('navigation:save', (_event, payload) => {
   void saveNavigationState(app.getPath('userData'), payload).catch(() => {});
+});
+
+ipcMain.handle('settings:shortcuts:get', async () => ({
+  ok: true,
+  shortcuts: await readShortcutSettings(app.getPath('userData')),
+  defaults: createDefaultShortcutSettings(),
+}));
+ipcMain.handle('settings:shortcuts:set', async (_event, payload) => {
+  const current = await readShortcutSettings(app.getPath('userData'));
+  const patch = payload && typeof payload === 'object' ? payload : {};
+  const next = { search: Object.prototype.hasOwnProperty.call(patch, 'search') ? patch.search : current.search };
+  const saved = await saveShortcutSettings(app.getPath('userData'), next);
+  if (!saved.ok) return { ok: false, message: mainT(saved.message) };
+  return { ok: true, shortcuts: saved.shortcuts };
+});
+ipcMain.handle('search:workspace', async (_event, payload) => {
+  const directoryName = payload?.spaceDirectoryName;
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: mainT('项目空间名称无效。') };
+  }
+  const query = normalizeSearchQuery(payload?.query);
+  if (!query) return { ok: false, message: mainT('请输入搜索关键词。') };
+  try {
+    const metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+    const repositories = metadata.repositories
+      .map((repository, repositoryIndex) => ({
+        repositoryIndex,
+        rootPath: typeof repository?.path === 'string' ? repository.path : '',
+      }))
+      .filter((repository) => repository.rootPath);
+    return await searchWorkspaceRepositories({ repositories, query });
+  } catch (error) {
+    return { ok: false, message: mainT('搜索项目空间失败：{0}', [error.message]) };
+  }
 });
 
 ipcMain.handle('settings:language:get', async () => {

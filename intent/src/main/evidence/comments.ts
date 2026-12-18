@@ -1,20 +1,24 @@
 // 创建时间：2026-12-18
 // 创建者：pj
-// 作用：从变更文件 Diff 附近提取代码注释作为 comment 证据块。
+// 作用：从变更代码文件的 Diff 附近提取代码注释作为 comment 证据块。
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import type { DiffBuildResult, DiffFile } from '../git/diff-builder';
 import { resolveInsideRoot } from '../safety/path-guard';
 
 const COMMENT_CONTEXT_LINES = 12;
 const MAX_COMMENT_CHUNKS = 80;
+const NON_COMMENT_EXTENSIONS = new Set(['.md', '.markdown', '.mdx', '.rst', '.txt']);
+const NON_COMMENT_FILES = new Set(['.gitignore', '.gitattributes', '.dockerignore', '.npmignore']);
 
-// 输入 Diff 构建结果，读取变更文件并提取变更行附近的注释块；文件不可读或删除时跳过。
+// 输入 Diff 构建结果，读取变更代码文件并提取变更行附近的注释块；文档、忽略文件与不可读文件跳过。
 export async function collectCommentEvidence(diff: DiffBuildResult): Promise<WhyWeaveIntent.EvidenceChunk[]> {
   const chunks: WhyWeaveIntent.EvidenceChunk[] = [];
   for (const file of diff.files) {
     if (file.status === 'D') continue;
+    if (!isCommentEligibleFile(file.path)) continue;
     if (chunks.length >= MAX_COMMENT_CHUNKS) break;
     let lines: string[];
     try {
@@ -50,6 +54,13 @@ export async function collectCommentEvidence(diff: DiffBuildResult): Promise<Why
     }
   }
   return chunks;
+}
+
+// 输入仓库相对路径，判断是否属于应提取注释的代码文件，排除 Markdown/文本资料和常见忽略文件。
+function isCommentEligibleFile(filePath: string): boolean {
+  const base = path.posix.basename(filePath).toLowerCase();
+  if (NON_COMMENT_FILES.has(base)) return false;
+  return !NON_COMMENT_EXTENSIONS.has(path.posix.extname(base));
 }
 
 // 输入 Diff 文件，返回新增行号附近的区间（含上下文），并限制区间数量。

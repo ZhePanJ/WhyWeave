@@ -23,8 +23,9 @@
     getIntentInference(payload: WhyWeaveIntent.IntentPreviewRequest): Promise<IntentStateCallResponse>;
     generateIntentInference(payload: WhyWeaveIntent.IntentGenerateRequest): Promise<IntentGenerateResponse>;
     cancelIntentInference(payload: WhyWeaveIntent.IntentCancelRequest): Promise<IntentCancelResponse>;
+    listIntentInferenceHistory(payload: WhyWeaveIntent.IntentHistoryRequest): Promise<IntentHistoryResponse>;
     listIntentMaterials(payload: { spaceId: string }): Promise<IntentMaterialsResponse>;
-    uploadIntentMaterials(payload: { spaceId: string }): Promise<IntentMaterialsResponse>;
+    uploadIntentMaterials(payload: { spaceId: string; filePaths?: string[]; overwrite?: boolean }): Promise<IntentMaterialsResponse>;
     deleteIntentMaterial(payload: { spaceId: string; id: string }): Promise<IntentMaterialsResponse>;
     onIntentInferenceUpdated?(callback: (update: WhyWeaveIntent.IntentUpdatedEvent) => void): () => void;
   }
@@ -56,10 +57,21 @@
     message?: string;
   }
 
+  interface IntentHistoryResponse {
+    ok: boolean;
+    items?: WhyWeaveIntent.IntentResult[];
+    total?: number;
+    hasMore?: boolean;
+    message?: string;
+  }
+
   interface IntentMaterialsResponse {
     ok: boolean;
     materials?: WhyWeaveIntent.ProjectMaterial[];
     message?: string;
+    requiresOverwriteConfirmation?: boolean;
+    conflicts?: string[];
+    filePaths?: string[];
   }
 
   interface CodeLocation {
@@ -100,6 +112,15 @@
     blocked: boolean;
     error: string;
     message: string;
+    history: WhyWeaveIntent.IntentResult[];
+    historyTotal: number;
+    historyHasMore: boolean;
+    historyLoading: boolean;
+    historyLoaded: boolean;
+    historyError: string;
+    selectedHistoryId: string;
+    materialSelection: string[];
+    materialSelectionReady: boolean;
   }
 
   interface MaterialsUiState {
@@ -116,11 +137,13 @@
     WhyWeaveBranchIntent?: BranchIntentController;
   }
 
+  const HISTORY_PAGE_SIZE = 10;
   let latestOptions: BranchIntentMountOptions | null = null;
   let activeView: ViewKind = 'change';
   let currentSpaceId = '';
   let unsubscribeUpdates: (() => void) | null = null;
   let changeRequestToken = 0;
+  let historyRequestToken = 0;
   let materialsRequestToken = 0;
   let modalCleanup: (() => void) | null = null;
   let changeState: ChangeUiState = createChangeState();
@@ -138,6 +161,15 @@
       blocked: false,
       error: '',
       message: '',
+      history: [],
+      historyTotal: 0,
+      historyHasMore: false,
+      historyLoading: false,
+      historyLoaded: false,
+      historyError: '',
+      selectedHistoryId: '',
+      materialSelection: [],
+      materialSelectionReady: false,
     };
   }
 
@@ -334,6 +366,7 @@
       closeModal();
       currentSpaceId = spaceId;
       changeRequestToken += 1;
+      historyRequestToken += 1;
       materialsRequestToken += 1;
       changeState = createChangeState();
       materialsState = createMaterialsState();
@@ -392,13 +425,16 @@
     void loadChangeState(true);
   }
 
-  // 输入当前状态，构造只包含当前空间与范围选项的预览/状态请求。
+  // 输入当前状态，构造只包含当前空间、范围选项与所选文档资料的预览/状态请求。
   function buildScopeRequest(): WhyWeaveIntent.IntentPreviewRequest {
     const request: WhyWeaveIntent.IntentPreviewRequest = {
       spaceId: currentSpaceId,
       includeUncommitted: changeState.options.includeUncommitted,
       includeUntracked: changeState.options.includeUntracked,
     };
+    if (changeState.materialSelectionReady) {
+      request.selectedMaterialIds = changeState.materialSelection.slice();
+    }
     const baseRefs = changeState.options.baseRefByRepository;
     const entries = Object.keys(baseRefs)
       .filter((key) => typeof baseRefs[key] === 'string' && baseRefs[key].trim().length > 0)
@@ -427,6 +463,7 @@
     changeState.error = '';
     changeState.message = '';
     changeState.blocked = false;
+    changeState.selectedHistoryId = '';
     renderChange();
     try {
       const response = await api.previewIntentScope(buildScopeRequest());
@@ -467,6 +504,7 @@
     const api = latestOptions?.api;
     if (!api || !currentSpaceId) return;
     if (clearPreview) changeState.preview = null;
+    changeState.selectedHistoryId = '';
     const token = ++changeRequestToken;
     const spaceId = currentSpaceId;
     changeState.loading = true;
@@ -477,6 +515,7 @@
       changeState.loading = false;
       if (response.ok && response.state) {
         applyIntentState(response.state);
+        if (clearPreview) void loadHistory(true);
       } else if (!response.ok) {
         if (response.state) applyIntentState(response.state);
         if (!changeState.error) changeState.error = response.message || t('读取分支意图状态失败。');
@@ -514,9 +553,11 @@
       const response = await api.generateIntentInference(payload);
       if (spaceId !== currentSpaceId) return;
       changeState.running = false;
+      changeState.selectedHistoryId = '';
       if (response.state) applyIntentState(response.state);
       if (response.ok) {
         changeState.error = '';
+        void loadHistory(true);
         renderChange();
         return;
       }
@@ -572,6 +613,90 @@
     return changeState.data?.result || null;
   }
 
+  // 输入结果，返回用于列表选中与去重的历史标识；旧结果缺少 historyId 时以缓存键与时间回退。
+  function historyKey(result: WhyWeaveIntent.IntentResult): string {
+    return result.historyId || `${result.cacheKey}:${result.generatedAt}`;
+  }
+
+  // 返回当前在历史列表中选中的结果；未选中或已不在加载列表时返回 null。
+  function selectedHistoryResult(): WhyWeaveIntent.IntentResult | null {
+    if (!changeState.selectedHistoryId) return null;
+    return changeState.history.find((item) => historyKey(item) === changeState.selectedHistoryId) || null;
+  }
+
+  // 输入当前空间分页参数，读取历史推断结果首屏或追加下一页，并在切换空间后丢弃过期响应。
+  async function loadHistory(reset: boolean): Promise<void> {
+    const api = latestOptions?.api;
+    if (!api || !currentSpaceId) return;
+    if (typeof api.listIntentInferenceHistory !== 'function') {
+      changeState.historyLoaded = true;
+      return;
+    }
+    if (!reset && (changeState.historyLoading || !changeState.historyHasMore)) return;
+    const token = ++historyRequestToken;
+    const spaceId = currentSpaceId;
+    const offset = reset ? 0 : changeState.history.length;
+    changeState.historyLoading = true;
+    changeState.historyError = '';
+    if (reset) {
+      changeState.history = [];
+      changeState.historyTotal = 0;
+      changeState.historyHasMore = false;
+      changeState.historyLoaded = false;
+      changeState.selectedHistoryId = '';
+    }
+    renderChange();
+    try {
+      const response = await api.listIntentInferenceHistory({
+        spaceId,
+        offset,
+        limit: HISTORY_PAGE_SIZE,
+      });
+      if (token !== historyRequestToken || spaceId !== currentSpaceId) return;
+      changeState.historyLoading = false;
+      changeState.historyLoaded = true;
+      if (!response.ok) {
+        changeState.historyError = response.message || t('读取历史推断结果失败。');
+        renderChange();
+        return;
+      }
+      const incoming = Array.isArray(response.items) ? response.items : [];
+      const merged = reset ? [] : changeState.history.slice();
+      const seen = new Set(merged.map(historyKey));
+      for (const item of incoming) {
+        if (!item || seen.has(historyKey(item))) continue;
+        seen.add(historyKey(item));
+        merged.push(item);
+      }
+      changeState.history = merged;
+      changeState.historyTotal = typeof response.total === 'number' ? response.total : merged.length;
+      changeState.historyHasMore = response.hasMore === true;
+      renderChange();
+    } catch (error) {
+      if (token !== historyRequestToken || spaceId !== currentSpaceId) return;
+      changeState.historyLoading = false;
+      changeState.historyLoaded = true;
+      changeState.historyError = error instanceof Error ? error.message : t('读取历史推断结果失败。');
+      renderChange();
+    }
+  }
+
+  // 输入历史条目标识，切换选中状态并重新渲染；选中后将结果区滚动到可视范围。
+  function selectHistoryResult(identity: string): void {
+    changeState.selectedHistoryId = changeState.selectedHistoryId === identity ? '' : identity;
+    renderChange();
+    if (changeState.selectedHistoryId) {
+      const resultNode = latestOptions?.changeContainer?.querySelector('.intent-result');
+      if (resultNode instanceof HTMLElement) resultNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
+
+  // 清除历史结果选中，回到当前分支的最近推断结果展示。
+  function clearSelectedHistory(): void {
+    changeState.selectedHistoryId = '';
+    renderChange();
+  }
+
   // 输入选项，切换当前视图并渲染对应面板；空间变化时加载首屏数据。
   function mount(options: BranchIntentMountOptions): void {
     latestOptions = options;
@@ -593,6 +718,8 @@
       renderChange();
       if (changeState.running) void loadChangeState(false);
       else void loadPreview(false);
+      if (!changeState.historyLoaded && !changeState.historyLoading) void loadHistory(true);
+      if (!materialsState.loaded && !materialsState.loading) void loadMaterials();
       return;
     }
     if (previousSpaceId !== spaceId) {
@@ -603,7 +730,7 @@
     }
   }
 
-  // 从主进程读取当前空间的项目资料列表，并刷新材料视图。
+  // 从主进程读取当前空间的项目资料列表，同步推断文档选择并刷新当前视图。
   async function loadMaterials(): Promise<void> {
     const api = latestOptions?.api;
     if (!api || !currentSpaceId) return;
@@ -611,6 +738,7 @@
     const spaceId = currentSpaceId;
     materialsState.loading = true;
     materialsState.error = '';
+    renderChange();
     renderMaterials();
     try {
       const response = await api.listIntentMaterials({ spaceId });
@@ -618,53 +746,105 @@
       materialsState.loading = false;
       materialsState.loaded = true;
       if (response.ok) {
-        materialsState.items = Array.isArray(response.materials) ? response.materials : [];
+        const next = Array.isArray(response.materials) ? response.materials : [];
+        materialsState.items = next;
+        syncMaterialSelection(next, null);
       } else {
         materialsState.error = response.message || t('读取项目资料失败。');
       }
+      renderChange();
       renderMaterials();
     } catch (error) {
       if (token !== materialsRequestToken || spaceId !== currentSpaceId) return;
       materialsState.loading = false;
       materialsState.loaded = true;
       materialsState.error = error instanceof Error ? error.message : t('读取项目资料失败。');
+      renderChange();
       renderMaterials();
     }
   }
 
-  // 调用主进程文件选择器上传 Markdown 项目资料，比较列表变化后提示成功或保留取消状态。
+  // 输入最新资料列表与需要自动勾选的新增 ID 集合，同步当前推断文档多选状态；首次加载默认全选，缺失项会被移除。
+  function syncMaterialSelection(
+    items: WhyWeaveIntent.ProjectMaterial[],
+    selectNewIds: Set<string> | null,
+  ): void {
+    const allIds = items.map((item) => item.id);
+    if (!changeState.materialSelectionReady) {
+      changeState.materialSelection = allIds.slice();
+      changeState.materialSelectionReady = true;
+      return;
+    }
+    const alive = new Set(allIds);
+    const selected = changeState.materialSelection.filter((id) => alive.has(id));
+    if (selectNewIds) {
+      const selectedSet = new Set(selected);
+      for (const id of allIds) {
+        if (selectNewIds.has(id) && !selectedSet.has(id)) {
+          selected.push(id);
+          selectedSet.add(id);
+        }
+      }
+    }
+    changeState.materialSelection = selected;
+  }
+
+  // 调用主进程文件选择器上传 Markdown 项目资料，处理同名覆盖确认、资料选择同步并刷新当前视图。
   async function uploadMaterials(): Promise<void> {
     const api = latestOptions?.api;
     if (!api || !currentSpaceId || materialsState.uploading) return;
     const spaceId = currentSpaceId;
     const previous = JSON.stringify(materialsState.items);
+    const previousIds = new Set(materialsState.items.map((item) => item.id));
     materialsState.uploading = true;
     materialsState.error = '';
     materialsState.message = '';
+    renderChange();
     renderMaterials();
     try {
-      const response = await api.uploadIntentMaterials({ spaceId });
+      let response = await api.uploadIntentMaterials({ spaceId });
       if (spaceId !== currentSpaceId) return;
+      if (response.requiresOverwriteConfirmation && Array.isArray(response.filePaths) && response.filePaths.length > 0) {
+        const conflicts = Array.isArray(response.conflicts) ? response.conflicts.join('、') : '';
+        const confirmed = typeof window.confirm === 'function'
+          ? window.confirm(t('会覆盖原有同名文件：{0}。是否继续上传？', [conflicts]))
+          : true;
+        if (!confirmed) {
+          materialsState.uploading = false;
+          materialsState.message = t('已取消上传，未覆盖原有同名文件。');
+          renderChange();
+          renderMaterials();
+          return;
+        }
+        response = await api.uploadIntentMaterials({ spaceId, filePaths: response.filePaths, overwrite: true });
+        if (spaceId !== currentSpaceId) return;
+      }
       materialsState.uploading = false;
       if (!response.ok) {
         materialsState.error = response.message || t('上传项目资料失败。');
       } else {
-        materialsState.items = Array.isArray(response.materials) ? response.materials : materialsState.items;
+        const next = Array.isArray(response.materials) ? response.materials : materialsState.items;
+        const newIds = new Set(next.map((item) => item.id).filter((id) => !previousIds.has(id)));
+        materialsState.items = next;
         materialsState.loaded = true;
+        syncMaterialSelection(next, newIds);
         if (JSON.stringify(materialsState.items) !== previous) {
           materialsState.message = t('项目资料已更新，相关推断结果将在重新预览时标记为过期。');
         }
+        if (activeView === 'change') void loadPreview(false);
       }
+      renderChange();
       renderMaterials();
     } catch (error) {
       if (spaceId !== currentSpaceId) return;
       materialsState.uploading = false;
       materialsState.error = error instanceof Error ? error.message : t('上传项目资料失败。');
+      renderChange();
       renderMaterials();
     }
   }
 
-  // 输入资料记录，经用户确认后调用主进程删除该资料并刷新列表。
+  // 输入资料记录，经用户确认后调用主进程删除该资料、同步选择状态并刷新当前视图。
   async function deleteMaterial(item: WhyWeaveIntent.ProjectMaterial): Promise<void> {
     const api = latestOptions?.api;
     if (!api || !currentSpaceId || materialsState.deletingId) return;
@@ -676,22 +856,27 @@
     materialsState.deletingId = item.id;
     materialsState.error = '';
     materialsState.message = '';
+    renderChange();
     renderMaterials();
     try {
       const response = await api.deleteIntentMaterial({ spaceId, id: item.id });
       if (spaceId !== currentSpaceId) return;
       materialsState.deletingId = '';
       if (response.ok) {
-        materialsState.items = Array.isArray(response.materials) ? response.materials : materialsState.items;
+        const next = Array.isArray(response.materials) ? response.materials : materialsState.items;
+        materialsState.items = next;
+        syncMaterialSelection(next, null);
         materialsState.message = t('已删除项目资料“{0}”。', [item.name]);
       } else {
         materialsState.error = response.message || t('删除项目资料失败。');
       }
+      renderChange();
       renderMaterials();
     } catch (error) {
       if (spaceId !== currentSpaceId) return;
       materialsState.deletingId = '';
       materialsState.error = error instanceof Error ? error.message : t('删除项目资料失败。');
+      renderChange();
       renderMaterials();
     }
   }
@@ -727,18 +912,22 @@
 
     const scope = currentScope();
     const result = currentResult();
+    const historyResult = selectedHistoryResult();
+    const displayResult = historyResult || result;
     if (changeState.loading && !scope && !result) {
       container.append(el('p', 'intent-loading', t('正在准备分支范围与证据预览…')));
     }
     if (scope) container.append(buildScopeSection(scope));
+    if (currentSpaceId) container.append(buildMaterialSelectionSection());
     if (changeState.error) {
       container.append(statusBox('error', changeState.error, () => { void loadPreview(false); }));
     }
     if (changeState.message) container.append(statusBox('warning', changeState.message));
     if (changeState.blocked) container.append(buildSecretBlock());
     container.append(buildActionBar(result));
-    if (result) container.append(buildResultSection(result));
-    if (!scope && !result && !changeState.loading && !changeState.error) {
+    if (displayResult) container.append(buildResultSection(displayResult, Boolean(historyResult)));
+    container.append(buildHistorySection());
+    if (!scope && !result && !changeState.loading && !changeState.error && changeState.history.length === 0) {
       container.append(el('p', 'intent-empty', t('当前没有可展示的分支范围。')));
     }
   }
@@ -794,6 +983,84 @@
       }
       section.append(summary);
     }
+    return section;
+  }
+
+  // 构建本次推断的文档资料选择卡片：展示已有资料多选、单独上传按钮、刷新、状态提示与空态。
+  function buildMaterialSelectionSection(): HTMLElement {
+    const section = el('section', 'intent-card intent-doc-select-card');
+    const items = materialsState.items;
+    const selectedCount = changeState.materialSelection.filter((id) => items.some((item) => item.id === id)).length;
+    const head = el('div', 'intent-card-head');
+    head.append(
+      el('h3', 'intent-card-title', t('推断文档资料')),
+      el('span', 'intent-chip', t('已选 {0}/{1}', [selectedCount, items.length])),
+    );
+    section.append(head);
+    section.append(el(
+      'p',
+      'intent-panel-desc',
+      t('选择已有项目资料参与本次意图推断，或单独上传 Markdown 文件；未勾选的资料不会发送给模型，上传同名文件会覆盖原有同名文件。'),
+    ));
+    const actions = el('div', 'intent-materials-actions intent-doc-select-actions');
+    const busy = changeState.loading || changeState.running || changeState.cancelling || materialsState.uploading;
+    actions.append(
+      actionButton(
+        materialsState.uploading ? t('上传中…') : t('单独上传 Markdown'),
+        'intent-button',
+        () => { void uploadMaterials(); },
+        busy,
+      ),
+      actionButton(
+        materialsState.loading ? t('刷新中…') : t('刷新资料'),
+        'intent-button',
+        () => { void loadMaterials(); },
+        busy || materialsState.loading,
+      ),
+    );
+    section.append(actions);
+    if (materialsState.error) {
+      section.append(statusBox('error', materialsState.error, () => { void loadMaterials(); }));
+    }
+    if (materialsState.message) section.append(statusBox('info', materialsState.message));
+    if (materialsState.loading && items.length === 0) {
+      section.append(el('p', 'intent-loading', t('正在读取项目资料…')));
+      return section;
+    }
+    if (items.length === 0) {
+      section.append(el('p', 'intent-empty', t('还没有可用的文档资料。可单独上传 Markdown 文件，或前往“项目资料”管理。')));
+      return section;
+    }
+    const list = el('div', 'intent-material-list intent-doc-select-list');
+    const checkboxDisabled = busy || materialsState.loading;
+    for (const item of items) {
+      const row = el('label', 'intent-material-row intent-material-choice');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = changeState.materialSelection.includes(item.id);
+      checkbox.disabled = checkboxDisabled;
+      checkbox.setAttribute('aria-label', t('使用资料 {0} 参与推断', [item.name]));
+      checkbox.addEventListener('change', () => {
+        const selection = new Set(changeState.materialSelection);
+        if (checkbox.checked) selection.add(item.id);
+        else selection.delete(item.id);
+        changeState.materialSelection = Array.from(selection);
+        changeState.materialSelectionReady = true;
+        void loadPreview(false);
+      });
+      const info = el('div', 'intent-material-info');
+      info.append(
+        el('strong', 'intent-material-name', item.name),
+        el(
+          'span',
+          'intent-material-meta',
+          t('{0} · 上传于 {1}', [formatBytes(item.size), formatTime(item.uploadedAt)]),
+        ),
+      );
+      row.append(checkbox, info);
+      list.append(row);
+    }
+    section.append(list);
     return section;
   }
 
@@ -908,7 +1175,7 @@
     const hasScope = Boolean(currentScope());
     const previewReady = Boolean(changeState.preview?.confirmationToken) && !changeState.blocked;
     const primaryDisabled = busy || !hasScope || changeState.blocked;
-    const label = result ? t('重新生成') : t('生成意图说明');
+    const label = result ? t('重新生成') : t('生成意图推断');
     const primary = actionButton(
       label,
       'intent-button intent-button-primary',
@@ -939,16 +1206,18 @@
     return bar;
   }
 
-  // 输入推断结果，构建目标、摘要、决策、证据引用、不确定项与统计信息区块。
-  function buildResultSection(result: WhyWeaveIntent.IntentResult): HTMLElement {
+  // 输入推断结果与是否为历史快照，构建目标、摘要、决策、证据引用、不确定项与统计信息区块。
+  function buildResultSection(result: WhyWeaveIntent.IntentResult, isHistory = false): HTMLElement {
     const section = el('section', 'intent-result');
     const head = el('div', 'intent-result-head');
     const title = el('h3', 'intent-result-title', t('分支意图说明'));
-    const status = el(
-      'span',
-      `intent-state-badge ${result.status === 'stale' ? 'is-stale' : 'is-ready'}`,
-      result.status === 'stale' ? t('已过期') : t('已生成'),
-    );
+    const status = isHistory
+      ? el('span', 'intent-state-badge is-history', t('历史记录'))
+      : el(
+        'span',
+        `intent-state-badge ${result.status === 'stale' ? 'is-stale' : 'is-ready'}`,
+        result.status === 'stale' ? t('已过期') : t('已生成'),
+      );
     head.append(title, status);
     section.append(head);
     section.append(el(
@@ -958,13 +1227,26 @@
     ));
     const badges = el('div', 'intent-result-badges');
     badges.append(el('span', 'intent-chip', t('{0} 个变更文件', [result.scope.changedFiles])));
+    for (const repo of result.scope.repositories || []) {
+      if (!repo.branch) continue;
+      const label = `${repo.name}:${repo.branch}`;
+      const chip = el('span', 'intent-chip intent-mono', label);
+      chip.title = label;
+      badges.append(chip);
+    }
     if (result.scope.includeUncommitted) badges.append(el('span', 'intent-chip intent-chip-warning', t('含未提交改动')));
     if (result.scope.includeUntracked) badges.append(el('span', 'intent-chip intent-chip-warning', t('含未跟踪文件')));
     if (result.scope.worktreeFingerprint) {
       badges.append(el('span', 'intent-chip intent-mono', `worktree ${result.scope.worktreeFingerprint.slice(0, 12)}`));
     }
     section.append(badges);
-    if (result.status === 'stale') {
+    if (isHistory) {
+      const notice = el('div', 'intent-status intent-status-info intent-history-notice');
+      notice.append(el('span', 'intent-status-text', t('正在查看历史推断快照，仅反映生成时的分支范围与证据。')));
+      notice.append(actionButton(t('返回当前结果'), 'intent-button intent-button-small', clearSelectedHistory));
+      section.append(notice);
+    }
+    if (result.status === 'stale' && !isHistory) {
       const reasonText = result.staleReasons.length > 0 ? `（${result.staleReasons.join('、')}）` : '';
       section.append(statusBox(
         'warning',
@@ -993,6 +1275,86 @@
     }
     section.append(buildStatsFooter(result));
     return section;
+  }
+
+  // 构建按生成时间倒序的历史推断列表、加载更多按钮与对应空/错误/加载状态。
+  function buildHistorySection(): HTMLElement {
+    const section = el('section', 'intent-card intent-history');
+    const head = el('div', 'intent-card-head');
+    head.append(el('h3', 'intent-card-title', t('历史推断结果')));
+    if (changeState.historyLoaded) {
+      const shown = changeState.history.length;
+      const total = Math.max(changeState.historyTotal, shown);
+      head.append(el('span', 'intent-chip', t('已显示 {0} / {1} 条', [shown, total])));
+    }
+    section.append(head);
+    section.append(el(
+      'p',
+      'intent-history-desc',
+      t('按生成时间倒序，默认展示最近 10 条；每次成功生成都会保存历史快照。'),
+    ));
+    if (changeState.historyError) {
+      section.append(statusBox(
+        'error',
+        changeState.historyError,
+        () => { void loadHistory(changeState.history.length === 0); },
+      ));
+    }
+    if (changeState.history.length === 0) {
+      if (changeState.historyLoading) section.append(el('p', 'intent-loading', t('正在读取历史推断结果…')));
+      else if (!changeState.historyError) section.append(el('p', 'intent-empty', t('还没有历史推断结果。')));
+      return section;
+    }
+    const list = el('div', 'intent-history-list');
+    for (const item of changeState.history) list.append(buildHistoryItem(item));
+    section.append(list);
+    if (changeState.historyHasMore) {
+      const more = el('div', 'intent-history-more');
+      const remaining = Math.max(0, changeState.historyTotal - changeState.history.length);
+      more.append(actionButton(
+        changeState.historyLoading ? t('正在加载…') : t('更多（剩余 {0} 条）', [remaining]),
+        'intent-button intent-button-small intent-history-more-button',
+        () => { void loadHistory(false); },
+        changeState.historyLoading,
+      ));
+      section.append(more);
+    } else if (changeState.historyLoading) {
+      section.append(el('p', 'intent-loading', t('正在加载…')));
+    }
+    return section;
+  }
+
+  // 输入单条历史推断结果，构建可点击的时间、目标、分支与模型摘要条目。
+  function buildHistoryItem(result: WhyWeaveIntent.IntentResult): HTMLElement {
+    const identity = historyKey(result);
+    const active = changeState.selectedHistoryId === identity;
+    const button = el('button', `intent-history-item${active ? ' is-active' : ''}`);
+    button.type = 'button';
+    button.setAttribute('aria-pressed', String(active));
+    const top = el('div', 'intent-history-top');
+    top.append(el('span', 'intent-history-time', formatTime(result.generatedAt)));
+    const current = currentResult();
+    if (current && historyKey(current) === identity) {
+      top.append(el('span', 'intent-chip intent-history-current', t('当前结果')));
+    }
+    top.append(el(
+      'span',
+      'intent-history-model intent-mono',
+      `${result.provider || '—'} / ${result.model || '—'}`,
+    ));
+    const goal = el(
+      'div',
+      'intent-history-goal',
+      result.goal || result.summary || t('未命名推断记录'),
+    );
+    const branches = (result.scope.repositories || [])
+      .map((repo) => `${repo.name}:${repo.branch || '—'}`)
+      .join(' · ');
+    const meta = el('div', 'intent-history-meta', branches || result.summary || '');
+    if (result.summary) meta.title = result.summary;
+    button.append(top, goal, meta);
+    button.addEventListener('click', () => selectHistoryResult(identity));
+    return button;
   }
 
   // 输入标题与文本，构建结果中的目标或摘要文本块。

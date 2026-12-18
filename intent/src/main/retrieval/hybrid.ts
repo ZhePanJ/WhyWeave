@@ -24,8 +24,10 @@ export interface HybridRetrievalResult {
 
 const DEFAULT_MAX_CHUNKS = 60;
 const DEFAULT_MAX_CHARS = 140_000;
+const MAX_PROJECT_DOC_CHUNKS = 12;
+const PROJECT_DOC_QUOTA_RATIO = 0.2;
 
-// 输入索引、查询、变更单元与选项，执行 BM25 + 路径符号混合召回，返回去重排序并受预算约束的证据块。
+// 输入索引、查询、变更单元与选项，执行 BM25 + 路径符号混合召回，并优先保留项目资料配额，返回去重排序且受预算约束的证据块。
 export function retrieveHybridEvidence(
   store: EvidenceIndexStore,
   query: RetrievalQuery,
@@ -56,27 +58,57 @@ export function retrieveHybridEvidence(
   }
   scored.sort((a, b) => b.score - a.score || a.chunk.id.localeCompare(b.chunk.id));
   const selected: WhyWeaveIntent.EvidenceChunk[] = [];
+  const selectedIds = new Set<string>();
+  const processedIds = new Set<string>();
   const seenHashes = new Set<string>();
   const maxChunks = options.maxChunks ?? DEFAULT_MAX_CHUNKS;
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
+  const docQuota = Math.min(
+    MAX_PROJECT_DOC_CHUNKS,
+    Math.max(1, Math.floor(maxChunks * PROJECT_DOC_QUOTA_RATIO)),
+  );
   let totalCharacters = 0;
   let omitted = 0;
   let truncated = false;
-  for (const item of scored) {
-    if (selected.length >= maxChunks || totalCharacters + item.chunk.content.length > maxChars) {
-      omitted += 1;
-      truncated = true;
-      continue;
-    }
-    const dedupeKey = `${item.chunk.contentHash}:${item.chunk.type}`;
-    if (seenHashes.has(dedupeKey)) {
-      omitted += 1;
-      continue;
-    }
+  // 输入候选块，尝试在数量和字符预算内加入结果并去重；返回加入结果、内容重复或预算不足。
+  const trySelect = (chunk: WhyWeaveIntent.EvidenceChunk): 'added' | 'duplicate' | 'budget' => {
+    if (selectedIds.has(chunk.id)) return 'added';
+    if (selected.length >= maxChunks || totalCharacters + chunk.content.length > maxChars) return 'budget';
+    const dedupeKey = `${chunk.contentHash}:${chunk.type}`;
+    if (seenHashes.has(dedupeKey)) return 'duplicate';
     seenHashes.add(dedupeKey);
-    selected.push(item.chunk);
-    totalCharacters += item.chunk.content.length;
+    selected.push(chunk);
+    selectedIds.add(chunk.id);
+    totalCharacters += chunk.content.length;
+    return 'added';
+  };
+  // 输入候选块，只处理一次并把预算或去重导致的遗漏计入统计。
+  const consume = (chunk: WhyWeaveIntent.EvidenceChunk): boolean => {
+    if (processedIds.has(chunk.id)) return false;
+    processedIds.add(chunk.id);
+    const outcome = trySelect(chunk);
+    if (outcome === 'added') return true;
+    omitted += 1;
+    if (outcome === 'budget') truncated = true;
+    return false;
+  };
+  // 先在项目资料内部按来源轮询占用保留配额，避免大量代码注释挤掉已上传文档。
+  const docGroups = groupDocumentCandidates(scored);
+  const docPositions = docGroups.map(() => 0);
+  let docSelected = 0;
+  while (docSelected < docQuota) {
+    let advanced = false;
+    for (let index = 0; index < docGroups.length && docSelected < docQuota; index += 1) {
+      const group = docGroups[index]!;
+      const position = docPositions[index]!;
+      if (position >= group.length) continue;
+      docPositions[index] = position + 1;
+      advanced = true;
+      if (consume(group[position]!.chunk)) docSelected += 1;
+    }
+    if (!advanced) break;
   }
+  for (const item of scored) consume(item.chunk);
   // 近期用户输入即使词汇未命中，也至少保留最近两轮作为需求变化证据候选。
   const recentInputs = allowed
     .filter((chunk) => chunk.type === 'user_input')
@@ -107,6 +139,22 @@ function isExcluded(
   if (inputId && excludedUserInputs.has(inputId)) return true;
   if (recordId && excludedRecords.has(recordId)) return true;
   return false;
+}
+
+// 输入已按分数倒序的候选，按资料源聚合 project_doc 块，保持组内原有分数顺序。
+function groupDocumentCandidates(
+  scored: Array<{ chunk: WhyWeaveIntent.EvidenceChunk; score: number }>,
+): Array<Array<{ chunk: WhyWeaveIntent.EvidenceChunk; score: number }>> {
+  const groups = new Map<string, Array<{ chunk: WhyWeaveIntent.EvidenceChunk; score: number }>>();
+  for (const item of scored) {
+    if (item.chunk.type !== 'project_doc') continue;
+    const materialId = typeof item.chunk.metadata?.materialId === 'string' ? item.chunk.metadata.materialId : '';
+    const key = materialId || item.chunk.sourceId || item.chunk.path || item.chunk.id;
+    const group = groups.get(key) || [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  return Array.from(groups.values());
 }
 
 // 输入证据块、变更单元、变更路径与关键词，计算路径、符号和行号邻近的精确匹配加分。

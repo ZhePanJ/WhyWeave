@@ -182,6 +182,17 @@
               >
                 界面语言
               </button>
+              <button
+                class="settings-nav-item"
+                id="settings-tab-shortcuts"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="settings-panel-shortcuts"
+                data-settings-section="shortcuts"
+              >
+                快捷键
+              </button>
             </nav>
 
             <div class="settings-content">
@@ -399,6 +410,42 @@
                   </div>
                 </footer>
               </section>
+
+              <section
+                class="settings-panel"
+                id="settings-panel-shortcuts"
+                role="tabpanel"
+                aria-labelledby="settings-tab-shortcuts"
+                hidden
+              >
+                <header class="settings-panel-head">
+                  <h2>快捷键</h2>
+                  <p>配置 WhyWeave 应用内快捷键。点击快捷键按钮后按下新的组合键即可保存。</p>
+                </header>
+
+                <div class="shortcut-settings-form">
+                  <div class="llm-settings-group">
+                    <div class="llm-settings-group-title">应用快捷键</div>
+                    <div class="shortcut-setting-row">
+                      <div class="shortcut-setting-copy">
+                        <strong>搜索工作区</strong>
+                        <small>在独立搜索面板中搜索当前项目空间的文件路径和内容</small>
+                      </div>
+                      <button class="shortcut-capture-button" id="shortcut-search-input" type="button">
+                        ⌘⇧F
+                      </button>
+                      <button class="hook-setup-later" id="shortcut-search-reset" type="button">
+                        恢复默认
+                      </button>
+                    </div>
+                  </div>
+                  <p class="hook-setup-status" id="shortcut-settings-status" role="status" hidden></p>
+                </div>
+
+                <footer class="hook-setup-footer">
+                  <button class="hook-setup-later" id="shortcut-settings-close" type="button">关闭</button>
+                </footer>
+              </section>
             </div>
           </div>
         </div>
@@ -481,6 +528,18 @@
                   <path d="M14 3v6h6" />
                   <path d="m10 12-2 2.5 2 2.5" />
                   <path d="m14 12 2 2.5-2 2.5" />
+                </svg>
+              </button>
+              <button
+                class="workspace-rail-button"
+                type="button"
+                data-tooltip="搜索工作区"
+                aria-label="搜索工作区"
+                data-workspace-view="search"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="6" />
+                  <path d="m15 15 4.5 4.5" />
                 </svg>
               </button>
               <button
@@ -654,6 +713,51 @@
               </div>
             </div>
 
+            <div class="workspace-search-view" id="workspace-search-view" hidden>
+              <div class="workspace-search-page">
+                <header class="workspace-search-header">
+                  <div class="workspace-eyebrow">
+                    <span class="workspace-eyebrow-dot" aria-hidden="true"></span>
+                    <span class="workspace-change-space-name" id="workspace-search-space-name">项目空间</span>
+                    <span>·</span>
+                    <span>搜索</span>
+                  </div>
+                  <h1>搜索工作区</h1>
+                  <p class="workspace-subheading">
+                    搜索当前项目空间的文件路径和内容，点击结果在代码阅读器中定位。
+                  </p>
+                </header>
+                <div class="workspace-search-panel" role="search" aria-label="搜索工作区">
+                  <div class="workspace-search-box">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="11" cy="11" r="6.5" />
+                      <path d="m16 16 4.5 4.5" />
+                    </svg>
+                    <input
+                      id="workspace-search-input"
+                      type="search"
+                      placeholder="搜索文件或内容…"
+                      aria-label="搜索当前项目空间的文件路径或内容"
+                      maxlength="200"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                    <kbd class="workspace-search-shortcut" id="workspace-search-shortcut">⌘⇧F</kbd>
+                    <button
+                      class="workspace-search-clear"
+                      id="workspace-search-clear"
+                      type="button"
+                      aria-label="清空搜索"
+                      title="清空搜索"
+                      hidden
+                    >×</button>
+                  </div>
+                  <p class="workspace-search-summary" id="workspace-search-summary" role="status">输入关键词搜索文件路径和内容。</p>
+                  <div class="workspace-search-results" id="workspace-search-results"></div>
+                </div>
+              </div>
+            </div>
+
             <div class="workspace-change-view" id="workspace-change-view" hidden>
               <div class="workspace-page">
                 <section class="workspace-page-heading">
@@ -765,6 +869,11 @@
                   </div>
 
                   <div class="workspace-record-list" id="change-record-list" hidden></div>
+
+                  <div class="workspace-record-more" id="change-load-more-wrap" hidden>
+                    <span class="workspace-record-more-count" id="change-load-more-count"></span>
+                    <button class="workspace-record-more-button" id="change-load-more" type="button">更多</button>
+                  </div>
 
                   <div class="workspace-empty-state" id="change-empty-state">
                     还没有捕获到编码记录。使用 AI 编码工具完成一轮会话后，作者说明与推断会显示在这里。

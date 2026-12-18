@@ -39,19 +39,30 @@ function makeProvider() {
   const state = {
     mode: 'ok',
     calls: 0,
+    requestedMaxTokens: [],
     started: null,
     startedPromise: null,
   };
   state.startedPromise = new Promise((resolve) => { state.started = resolve; });
   const provider = {
     async getConfig() {
-      return { provider: 'fake', baseUrl: 'http://127.0.0.1:1', model: 'fake-model', apiKey: 'fake-key' };
+      return {
+        provider: 'fake',
+        baseUrl: 'http://127.0.0.1:1',
+        model: 'fake-model',
+        apiKey: 'fake-key',
+        maxTokens: 1500,
+      };
     },
     async request(prompts, config, signal) {
       state.calls += 1;
+      state.requestedMaxTokens.push(config.maxTokens);
       state.started();
       if (state.mode === 'invalid') return { content: '{invalid json', model: config.model, provider: 'fake' };
       if (state.mode === 'truncated') return { content: '{"result_version":2,"goal":"支持会员"', model: config.model, provider: 'fake', finishReason: 'length' };
+      if (state.mode === 'truncated-once' && state.calls === 1) {
+        return { content: '{"result_version":2,"goal":"支持会员"', model: config.model, provider: 'fake', finishReason: 'length' };
+      }
       if (state.mode === 'hang') {
         return await new Promise((resolve, reject) => {
           signal.addEventListener('abort', () => {
@@ -160,7 +171,74 @@ test('service excludes user inputs and binds exclusions to token', async () => {
   }
 });
 
-test('service reports token truncation when JSON output is incomplete', async () => {
+test('service retries once with a larger token budget when output is truncated', async () => {
+  const fixture = buildFixture();
+  const { provider, state } = makeProvider();
+  const { service, updates } = makeService(fixture, provider);
+  try {
+    const preview = await service.preview({ spaceId: 'space-service' });
+    state.mode = 'truncated-once';
+    const generated = await service.generate({ spaceId: 'space-service', confirmationToken: preview.preview.confirmationToken });
+    assert.equal(generated.ok, true, generated.message);
+    assert.equal(state.calls, 2);
+    assert.deepEqual(state.requestedMaxTokens, [1500, 4096]);
+    assert.equal(generated.state.result.status, 'ready');
+    assert.ok(!updates.some((event) => event.status === 'error'));
+  } finally {
+    service.dispose();
+  }
+});
+
+test('service persists every generation in history and returns newest first with pagination', async () => {
+  const fixture = buildFixture();
+  const { provider } = makeProvider();
+  const { service } = makeService(fixture, provider);
+  try {
+    const firstPreview = await service.preview({ spaceId: 'space-service' });
+    const first = await service.generate({
+      spaceId: 'space-service',
+      confirmationToken: firstPreview.preview.confirmationToken,
+    });
+    assert.equal(first.ok, true, first.message);
+    assert.match(first.state.result.historyId || '', /^[0-9a-f]{16,64}$/);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const secondPreview = await service.preview({ spaceId: 'space-service' });
+    const second = await service.generate({
+      spaceId: 'space-service',
+      confirmationToken: secondPreview.preview.confirmationToken,
+    });
+    assert.equal(second.ok, true, second.message);
+    assert.equal(first.state.result.cacheKey, second.state.result.cacheKey);
+    assert.notEqual(first.state.result.historyId, second.state.result.historyId);
+
+    const firstPage = await service.listHistory({ spaceId: 'space-service', offset: 0, limit: 1 });
+    assert.equal(firstPage.ok, true, firstPage.message);
+    assert.equal(firstPage.total, 2);
+    assert.equal(firstPage.hasMore, true);
+    assert.equal(firstPage.items.length, 1);
+    assert.equal(firstPage.items[0].historyId, second.state.result.historyId);
+
+    const secondPage = await service.listHistory({ spaceId: 'space-service', offset: 1, limit: 1 });
+    assert.equal(secondPage.ok, true, secondPage.message);
+    assert.equal(secondPage.hasMore, false);
+    assert.equal(secondPage.items[0].historyId, first.state.result.historyId);
+
+    const historyDir = path.join(
+      fixture.userData,
+      'intent-inferences',
+      'v1',
+      'history',
+      second.state.result.scopeId,
+    );
+    assert.equal(fs.readdirSync(historyDir).filter((name) => name.endsWith('.json')).length, 2);
+    const stateAfter = await service.getState({ spaceId: 'space-service' });
+    assert.equal(stateAfter.state.result.historyId, second.state.result.historyId);
+  } finally {
+    service.dispose();
+  }
+});
+
+test('service reports token truncation after retry when JSON output is still incomplete', async () => {
   const fixture = buildFixture();
   const { provider, state } = makeProvider();
   const { service, updates } = makeService(fixture, provider);
@@ -170,6 +248,8 @@ test('service reports token truncation when JSON output is incomplete', async ()
     const failed = await service.generate({ spaceId: 'space-service', confirmationToken: preview.preview.confirmationToken });
     assert.equal(failed.ok, false);
     assert.equal(failed.code, 'RESULT_INVALID');
+    assert.equal(state.calls, 2);
+    assert.deepEqual(state.requestedMaxTokens, [1500, 4096]);
     assert.match(failed.message, /最大输出 tokens/);
     assert.match(failed.message, /截断/);
     assert.ok(updates.some((event) => event.status === 'error' && /最大输出 tokens/.test(event.error)));
@@ -193,6 +273,29 @@ test('service marks result stale, keeps old result on failure, and cancels runni
     const uploaded = await service.uploadMaterials('space-service', [materialPath]);
     assert.equal(uploaded.ok, true, uploaded.message);
     assert.equal(uploaded.materials.length, 1);
+    const overwritePrompt = await service.uploadMaterials('space-service', [materialPath]);
+    assert.equal(overwritePrompt.ok, false);
+    assert.equal(overwritePrompt.requiresOverwriteConfirmation, true);
+    assert.deepEqual(overwritePrompt.conflicts, ['requirement.md']);
+    assert.equal(overwritePrompt.filePaths.length, 1);
+    const overwritten = await service.uploadMaterials('space-service', overwritePrompt.filePaths, { overwrite: true });
+    assert.equal(overwritten.ok, true, overwritten.message);
+    assert.notEqual(overwritten.materials[0].id, uploaded.materials[0].id);
+
+    const selectedPreview = await service.preview({
+      spaceId: 'space-service',
+      selectedMaterialIds: [overwritten.materials[0].id],
+    });
+    assert.ok(selectedPreview.preview.evidence.some((item) => item.type === 'project_doc'));
+    const excludedPreview = await service.preview({ spaceId: 'space-service', selectedMaterialIds: [] });
+    assert.ok(!excludedPreview.preview.evidence.some((item) => item.type === 'project_doc'));
+    const mismatchedSelection = await service.generate({
+      spaceId: 'space-service',
+      confirmationToken: selectedPreview.preview.confirmationToken,
+      selectedMaterialIds: [],
+    });
+    assert.equal(mismatchedSelection.ok, false);
+    assert.equal(mismatchedSelection.code, 'TOKEN_INVALID');
 
     const staleState = await service.getState({ spaceId: 'space-service' });
     assert.equal(staleState.state.result.status, 'stale');

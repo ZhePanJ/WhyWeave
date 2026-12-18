@@ -27,9 +27,20 @@ test('materials store isolates spaces and uploads only md files', async () => {
 
   const evidence = await collectMaterialEvidence(store);
   assert.equal(evidence.documents, 1);
+  assert.deepEqual(evidence.materialIds, uploaded.map((item) => item.id));
   assert.ok(evidence.chunks.length >= 1);
   assert.equal(evidence.chunks[0].type, 'project_doc');
   assert.ok(evidence.chunks[0].lineStart >= 1);
+
+  const second = await store.saveContent('TECH.md', '# 技术方案\n\n折扣逻辑说明。\n');
+  const filtered = await collectMaterialEvidence(store, [second.id]);
+  assert.equal(filtered.documents, 1);
+  assert.deepEqual(filtered.materialIds, [second.id]);
+  assert.ok(filtered.chunks.every((chunk) => chunk.metadata.materialId === second.id));
+  const none = await collectMaterialEvidence(store, []);
+  assert.equal(none.documents, 0);
+  assert.equal(none.chunks.length, 0);
+  await store.delete(second.id);
 
   const replaced = await store.saveContent('PRD.md', '# 新目标\n\n更新后的需求。\n');
   const list = await store.list();

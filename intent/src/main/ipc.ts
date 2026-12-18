@@ -18,6 +18,7 @@ export function registerIntentIpc(ipcMain: IpcMainLike, service: IntentService, 
   ipcMain.handle('intent:inference:get', (_event, payload) => service.getState(parsePreviewRequest(payload)));
   ipcMain.handle('intent:inference:generate', (_event, payload) => service.generate(parseGenerateRequest(payload)));
   ipcMain.handle('intent:inference:cancel', (_event, payload) => service.cancel(readSpaceId(payload)));
+  ipcMain.handle('intent:inference:history', (_event, payload) => service.listHistory(parseHistoryRequest(payload)));
   ipcMain.handle('intent:materials:list', async (_event, payload) => service.listMaterials(readSpaceId(payload)));
   ipcMain.handle('intent:materials:upload', async (_event, payload) => {
     const raw = asRecord(payload);
@@ -35,7 +36,8 @@ export function registerIntentIpc(ipcMain: IpcMainLike, service: IntentService, 
       }
       filePaths = picked;
     }
-    return service.uploadMaterials(spaceId, filePaths);
+    const overwrite = readBoolean(raw.overwrite);
+    return service.uploadMaterials(spaceId, filePaths, { overwrite });
   });
   ipcMain.handle('intent:materials:delete', async (_event, payload) => {
     const raw = asRecord(payload);
@@ -62,6 +64,7 @@ export function parsePreviewRequest(payload: unknown): WhyWeaveIntent.IntentPrev
     baseRefByRepository: readBaseRefMap(raw.baseRefByRepository ?? nested.baseRefByRepository),
     excludedUserInputIds: readStringArray(raw.excludedUserInputIds ?? nested.excludedUserInputIds),
     excludedRecordIds: readStringArray(raw.excludedRecordIds ?? nested.excludedRecordIds),
+    selectedMaterialIds: readMaterialSelection(raw.selectedMaterialIds ?? nested.selectedMaterialIds),
   };
 }
 
@@ -74,6 +77,16 @@ export function parseGenerateRequest(payload: unknown): WhyWeaveIntent.IntentGen
   return {
     ...base,
     confirmationToken: typeof token === 'string' ? token.trim().slice(0, 200) : '',
+  };
+}
+
+// 输入原始 IPC payload，解析历史推断分页请求；非法分页字段交由服务归一化默认值。
+export function parseHistoryRequest(payload: unknown): WhyWeaveIntent.IntentHistoryRequest {
+  const raw = asRecord(payload);
+  return {
+    spaceId: readSpaceId(payload),
+    offset: typeof raw.offset === 'number' ? raw.offset : undefined,
+    limit: typeof raw.limit === 'number' ? raw.limit : undefined,
   };
 }
 
@@ -116,4 +129,14 @@ function readStringArray(value: unknown): string[] | undefined {
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
     .map((item) => item.trim().slice(0, 200));
   return result.length > 0 ? Array.from(new Set(result)).slice(0, 200) : undefined;
+}
+
+// 输入未知值，解析资料 ID 多选列表；显式空数组表示不选择任何资料，非法值返回 undefined。
+function readMaterialSelection(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result = value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => /^[0-9a-f]{20}$/.test(item));
+  return Array.from(new Set(result)).slice(0, 200);
 }

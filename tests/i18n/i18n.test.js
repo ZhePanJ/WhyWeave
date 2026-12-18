@@ -38,6 +38,7 @@ test('translate 在中文下保留插值结果并在英文下翻译，支持数�
     translate('当前系统语言：{0}', 'en', ['Simplified Chinese']),
     'Current system language: Simplified Chinese',
   );
+  assert.equal(translate('原因：{0}', 'en', ['同名候选']), 'Reason: 同名候选');
   assert.equal(
     translate('项目空间“{0}”已创建。元数据保存在：{1}', 'en', { 0: 'demo', 1: '/tmp/demo' }),
     'Project space "demo" created. Metadata is stored at: /tmp/demo',

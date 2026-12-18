@@ -19,6 +19,7 @@ export interface CacheKeyInput {
   model: string;
   excludedUserInputIds?: string[];
   excludedRecordIds?: string[];
+  selectedMaterialIds?: string[];
 }
 
 // 输入证据块列表，基于块 ID 与内容哈希计算稳定证据集合哈希。
@@ -67,6 +68,7 @@ export function computeCacheKey(input: CacheKeyInput): string {
     model: input.model,
     excludedUserInputIds: Array.from(new Set(input.excludedUserInputIds || [])).sort(),
     excludedRecordIds: Array.from(new Set(input.excludedRecordIds || [])).sort(),
+    selectedMaterialIds: Array.from(new Set(input.selectedMaterialIds || [])).sort(),
   };
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }

@@ -368,7 +368,7 @@ interface ChangeUnit {
 | `user_input` | `evidence/user-input.ts` | 直接读取 `capture/v1/events/*.json` 中每个 `UserPromptSubmit` 的 `payload.user_prompt` 原文 | 按 `branch_exact` / `session_linked` 关联，每轮独立成块 |
 | `author_note` | `capture/author-notes.ts` | 从 `last_assistant_message` 提取 `whyweave_author_note` JSON | 同分支关联事件 |
 | `project_doc` | `evidence/source-reader.ts` + `materials/store.ts` | 读取用户在项目空间“项目资料”中手动上传的 `.md` 文件，按标题层级切块 | 当前项目空间资料目录 |
-| `comment` | `evidence/comments.ts` | 基于变更单元从 Diff 附近行和变更符号文档注释提取 | 当前分支变更文件 |
+| `comment` | `evidence/comments.ts` | 基于变更单元从 Diff 附近行和变更符号文档注释提取；跳过 Markdown/文本资料与 `.gitignore` 等忽略文件 | 当前分支变更代码文件 |
 | `commit` | `evidence/commits.ts` | `git log --format` 读取 `mergeBase..HEAD` 提交标题与正文 | 当前分支（可选未提交说明不纳入） |
 | `code_diff` | `git/diff-builder.ts` + 校验器 | 代码 Diff 作为推断事实上下文随请求发送；`code_diff` 类型保留在校验器与定位契约中 | 当前分支 merge-base Diff |
 
@@ -476,7 +476,7 @@ flowchart LR
 2. **关键词/BM25**：使用 `bm25.ts` 检索文档、用户输入、对话、作者说明和提交信息；
 3. **合并去重**：相同 `contentHash` 合并，保留路径/轮次定位更精确和匹配分更高的来源；用户输入不同轮次内容相同也按 `event_id` 保留轮次关联，但减少重复发送；
 4. **重排因素**：匹配分、证据来源优先级（每轮用户输入与直接证据优先）、分支关联级别（`branch_exact` > `session_linked`）、时间新鲜度（较新的需求修正优先）；
-5. **预算裁剪**：按来源类型、单块字符数、总证据字符数和总候选数裁剪；至少保留变更文件附近注释和当前分支每条用户输入的代表结果（预算不足时按相关性+时间排序并完整记录遗漏）；
+5. **预算裁剪**：按来源类型、单块字符数、总证据字符数和总候选数裁剪；为项目资料证据保留最多 12 块且不超过总候选数 20% 的保底配额，并在资料之间按来源轮询分配，其余候选按综合分数竞争，至少保留变更文件附近注释和当前分支每条用户输入的代表结果（预算不足时按相关性+时间排序并完整记录遗漏）；
 6. **返回统计**：`scannedSources`、`indexedChunks`、`queryCount`、`hitsByType`、`deduped`、`truncated`、`durationMs` 和逐候选命中原因。
 
 V1 不实现向量检索；`hybrid.ts` 预留可选的 `SemanticRetriever` 接口（V2 注入），V2 再评估本地 embedding 或经用户单独授权的第三方 embedding，且语义召回结果仍需进入同一校验流程。
@@ -494,7 +494,7 @@ V1 不实现向量检索；`hybrid.ts` 预留可选的 `SemanticRetriever` 接�
 
 ### 7.4 模型输入与提示词
 
-`prompt/branch-inference.ts` 使用新版本常量（例如 `BRANCH_PROMPT_VERSION = 'branch-infer-v1'`），不复用旧 `infer-v4` 提示词。输入 payload 结构：
+`prompt/branch-inference.ts` 使用新版本常量（`BRANCH_PROMPT_VERSION = 'branch-infer-v4'`），不复用旧 `infer-v4` 提示词。输入 payload 结构：
 
 ```json
 {
@@ -537,6 +537,8 @@ V1 不实现向量检索；`hybrid.ts` 预留可选的 `SemanticRetriever` 接�
 - 找不到有效证据时必须写 `basis: "inference"`、`support: "none"`，不得编造证据；
 - 较新的每轮用户输入与旧文档冲突时保留冲突说明，以 Diff 为事实并优先把较新的用户输入作为最新需求证据；
 - 截断或捕获不完整时必须写入 `uncertainties`；
+- 生成内容必须尽量参考文档资料；只要决策参考或使用文档资料，必须在 `evidence_refs` 填写对应的 `ev-doc-*` 引用，存在相关 `project_doc` 时至少一条决策引用文档证据；
+- 输出保持紧凑：`decisions` 最多 6 条，`goal`、`summary`、单条决策和引用数量均限制长度，不要求模型输出无用的决策 `id` 和证据摘录；
 - 只输出符合 schema 的 JSON。
 
 V1 分支流程不额外调用旧的“前置讨论预处理”AI 步骤，避免额外的数据发送和成本；对话证据通过本地混合检索筛选后进入主推断。
@@ -545,7 +547,7 @@ V1 分支流程不额外调用旧的“前置讨论预处理”AI 步骤，避�
 
 `result-validator.ts` 负责解析与安全规范化模型返回：
 
-1. 提取代码围栏内/顶层 JSON，兼容思考标签、额外说明、多代码块和末尾逗号；解析失败返回失败状态，模型因 `finish_reason=length` 截断时提示提高“最大输出 tokens”；
+1. 提取代码围栏内/顶层 JSON，兼容思考标签、额外说明、多代码块和末尾逗号；解析失败返回失败状态。若模型因 `finish_reason=length` 截断且结果校验失败，服务层会临时把 `maxTokens` 提高为 `min(max(current * 2, 4096), 16384)` 重试一次；重试后仍截断时提示提高“最大输出 tokens”；
 2. 校验 `result_version`、`goal`、`summary`、`intent_groups` 数量与文本长度上限；
 3. 校验 `evidence_refs`：只接受当前 `ValidatedEvidence` 的 ID，去重并限制条数；证据摘录由服务端回填，不信任模型输出摘录；
 4. 校验 `code_refs`：仓库标签、路径和行号必须落在已捕获 Diff/未跟踪文件的允许范围集合内；
@@ -604,16 +606,17 @@ ready → stale（分支、证据、配置或提示词版本变化）
 
 | 通道 | 方向 | 请求 | 响应 |
 |---|---|---|---|
-| `intent:scope:preview` | invoke | `{ spaceId, baseRef?, baseRefByRepository?, includeUncommitted?, includeUntracked?, excludedUserInputIds?, excludedRecordIds? }` | `{ ok, preview?, state?, message?, blocked? }` |
+| `intent:scope:preview` | invoke | `{ spaceId, baseRef?, baseRefByRepository?, includeUncommitted?, includeUntracked?, excludedUserInputIds?, excludedRecordIds?, selectedMaterialIds? }` | `{ ok, preview?, state?, message?, blocked? }` |
 | `intent:inference:get` | invoke | 同上范围字段 | `{ ok, state, message? }` |
 | `intent:inference:generate` | invoke | 同上范围字段 + `confirmationToken` + 可选排除字段 | `{ ok, state?, message?, code? }` |
 | `intent:inference:cancel` | invoke | `{ spaceId }` | `{ ok, cancelled, message? }` |
+| `intent:inference:history` | invoke | `{ spaceId, offset?, limit? }`（`limit` 默认 10、最大 50） | `{ ok, items?, total?, hasMore?, message? }` |
 | `intent:materials:list` | invoke | `{ spaceId }` | `{ ok, materials?, message? }` |
-| `intent:materials:upload` | invoke | `{ spaceId, filePaths? }`（未传路径时打开文件选择器） | `{ ok, materials?, message? }` |
+| `intent:materials:upload` | invoke | `{ spaceId, filePaths?, overwrite? }`（未传路径时打开文件选择器；存在同名文件且未确认覆盖时返回 `requiresOverwriteConfirmation`、`conflicts` 与 `filePaths`） | `{ ok, materials?, message?, requiresOverwriteConfirmation?, conflicts?, filePaths? }` |
 | `intent:materials:delete` | invoke | `{ spaceId, id }` | `{ ok, materials?, message? }` |
 | `intent:inference:updated` | main → renderer | 状态更新事件 | `{ spaceId, scope, status, error? }` |
 
-- `preload.js` 暴露 `previewIntentScope`、`getIntentInference`、`generateIntentInference`、`cancelIntentInference`、`onIntentInferenceUpdated`；
+- `preload.js` 暴露 `previewIntentScope`、`getIntentInference`、`generateIntentInference`、`cancelIntentInference`、`listIntentInferenceHistory`、`onIntentInferenceUpdated`；
 - 配置读取/保存/测试复用现有 `inferences:config:*`，不复制密钥逻辑；
 - `registerIntentIpc` 由 `main.js` 在现有项目空间解析函数之后调用，传入 `resolveSpace`、`captureV1Directory`、`userDataDirectory`、`IndexService` 访问器、通知函数和持久化路径；
 - 主进程对 IPC 参数做运行时校验（目录名为单段、分支名长度/字符限制、选项布尔类型），防止路径穿越。
@@ -629,19 +632,21 @@ ready → stale（分支、证据、配置或提示词版本变化）
     index.json
     <materialId>.md
   intent-inferences/v1/
+    history/<scopeId>/<historyId>.json
     results/<scopeId>/<cacheKey>.json
     latest/<scopeId>.json
 ```
 
-- `scopeId = sha256(spaceKey + 排序后的仓库 canonical root)`，只含十六进制字符，安全用于路径；
+- `historyId` 为每次成功生成唯一的十六进制标识；`history/<scopeId>/<historyId>.json` 保存每次生成的不可变历史快照（同一 `cacheKey` 重复生成也会新增一条），历史列表按 `generatedAt` 倒序分页展示；
 - `cacheKey` 由 `cache-key.ts` 计算，至少包含：
   - 项目空间标识与各仓库 canonical root；
   - 基线 ref/merge-base、当前分支/HEAD；
   - `includesUncommitted` 与工作区指纹；
   - 已校验证据集合哈希（证据块 `content_hash`、用户输入 `event_id`/内容哈希、提交/注释证据哈希）；
+  - 本次选中的项目资料 ID 列表；
   - 提示词版本、结果校验版本、证据/索引版本；
   - 模型 provider 与 model（不包含 API Key）；
-- `latest/<scopeId>.json` 指向/保存当前分支范围最近结果，结果文件使用原子临时写入 + rename，文件权限 `0o600`，目录 `0o700`。
+- `latest/<scopeId>.json` 指向/保存当前分支范围最近结果；覆盖 latest 前会将旧结果补写到历史目录。结果文件使用原子临时写入 + rename，文件权限 `0o600`，目录 `0o700`。
 
 ### 9.2 失效规则
 
@@ -670,7 +675,8 @@ ready → stale（分支、证据、配置或提示词版本变化）
   - 每条 decision 的依据徽标（证据支持/部分证据/自主推断）、`support`、置信度和不确定项；
   - 证据列表按类型、标题、路径/轮次/时间、摘录展示，可跳转打开对应文件/记录；
   - 重新生成、取消、失败重试和 stale 提示；
-- 项目资料入口提供 `.md` 上传、列表与删除，上传/删除后提示预览将失效；
+- 项目资料入口提供 `.md` 上传、列表与删除，上传/删除后提示预览将失效；上传同名文件时提示“会覆盖原有同名文件”并在确认后再覆盖；
+- 分支意图推断视图内可勾选已有项目资料（多选）参与本次推断，也可单独上传 Markdown 文件；只对选中的资料采集 `project_doc` 证据，未勾选资料不发送，选择变化会刷新预览并纳入缓存键/确认令牌校验；
 - 旧记录级推断视图保持原样；新界面不覆盖旧 `inferences` 结果入口；
 - 所有新增界面文案接入现有中英文翻译机制（Chinese 源文 + 英文翻译条目），动态文本通过 `tr` 或传入的翻译函数处理；
 - 交互与 loading/空态/失败态在真实 Electron 中手工验证；样式补充到 `styles.css`，不新增 JS 文件。

@@ -9,23 +9,28 @@ import { chunkMarkdown } from './markdown-chunker';
 export interface MaterialEvidenceResult {
   chunks: WhyWeaveIntent.EvidenceChunk[];
   documents: number;
+  materialIds: string[];
 }
 
-// 输入资料存储，读取全部上传的 .md 资料并切块；返回统一证据块列表与文档数量。
-export async function collectMaterialEvidence(store: MaterialsStore): Promise<MaterialEvidenceResult> {
-  const records = await store.list();
+// 输入资料存储与可选资料 ID 列表，读取选中或全部 .md 资料并切块；返回证据块、文档数量与实际资料 ID。
+export async function collectMaterialEvidence(store: MaterialsStore, selectedMaterialIds?: string[]): Promise<MaterialEvidenceResult> {
+  const allRecords = await store.list();
+  const selected = Array.isArray(selectedMaterialIds) ? new Set(selectedMaterialIds) : null;
+  const records = selected ? allRecords.filter((record) => selected.has(record.id)) : allRecords;
   const chunks: WhyWeaveIntent.EvidenceChunk[] = [];
+  const materialIds: string[] = [];
   let documents = 0;
   for (const record of records) {
     const material = await store.read(record.id);
     if (!material) continue;
     documents += 1;
+    materialIds.push(record.id);
     const markdownChunks = chunkMarkdown(material.content);
     markdownChunks.forEach((chunk, index) => {
       chunks.push(buildMaterialChunk(record, chunk, index));
     });
   }
-  return { chunks, documents };
+  return { chunks, documents, materialIds };
 }
 
 // 输入资料记录、Markdown 块与序号，构造带 materialId 和内容哈希的证据块。

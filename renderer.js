@@ -25,6 +25,9 @@ const workspaceChangeSpaceName = document.getElementById('workspace-change-space
 const readerView = document.getElementById('reader-view');
 const workspaceChangeView = document.getElementById('workspace-change-view');
 const changeRecordList = document.getElementById('change-record-list');
+const changeLoadMoreWrap = document.getElementById('change-load-more-wrap');
+const changeLoadMoreButton = document.getElementById('change-load-more');
+const changeLoadMoreCount = document.getElementById('change-load-more-count');
 const changeEmptyState = document.getElementById('change-empty-state');
 const changeStatTotal = document.getElementById('change-stat-total');
 const changeStatAuthor = document.getElementById('change-stat-author');
@@ -115,6 +118,13 @@ const projectDiffEditorHost = document.getElementById('project-diff-editor-host'
 const projectDiffEmpty = document.getElementById('project-diff-empty');
 const readerTree = document.getElementById('reader-tree');
 const readerTreeStatus = document.getElementById('reader-tree-status');
+const workspaceSearchView = document.getElementById('workspace-search-view');
+const workspaceSearchInput = document.getElementById('workspace-search-input');
+const workspaceSearchClear = document.getElementById('workspace-search-clear');
+const workspaceSearchShortcut = document.getElementById('workspace-search-shortcut');
+const workspaceSearchSummary = document.getElementById('workspace-search-summary');
+const workspaceSearchResults = document.getElementById('workspace-search-results');
+const workspaceSearchSpaceName = document.getElementById('workspace-search-space-name');
 const readerRevealButton = document.getElementById('reader-reveal');
 const readerTabs = document.getElementById('reader-tabs');
 const readerTabMenu = document.getElementById('reader-tab-menu');
@@ -161,6 +171,11 @@ const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-
 const settingsPanelAi = document.getElementById('settings-panel-ai');
 const settingsPanelHook = document.getElementById('settings-panel-hook');
 const settingsPanelLanguage = document.getElementById('settings-panel-language');
+const settingsPanelShortcuts = document.getElementById('settings-panel-shortcuts');
+const shortcutSearchInput = document.getElementById('shortcut-search-input');
+const shortcutSearchReset = document.getElementById('shortcut-search-reset');
+const shortcutSettingsStatus = document.getElementById('shortcut-settings-status');
+const shortcutSettingsClose = document.getElementById('shortcut-settings-close');
 const languagePreferenceInputs = [...document.querySelectorAll('input[name="language-preference"]')];
 const languageSystemHint = document.getElementById('language-system-hint');
 const languageSettingsStatus = document.getElementById('language-settings-status');
@@ -264,6 +279,11 @@ let llmSettingsTesting = false;
 let llmSettingsTestToken = 0;
 let languageSettingsState = null;
 let languageSettingsSaving = false;
+let shortcutSettings = { search: 'Mod+Shift+F' };
+let shortcutDefaults = { search: 'Mod+Shift+F' };
+let shortcutRecording = false;
+let workspaceSearchTimer = null;
+let workspaceSearchRequestToken = 0;
 let selectedHookToolIds = new Set();
 let isInstallingHooks = false;
 let hookInstallMode = 'install';
@@ -277,7 +297,10 @@ let changeFilter = 'all';
 let changeStatusFilter = 'all';
 let changeRepoFilter = 'all';
 let changeQuery = '';
+const CHANGE_PAGE_SIZE = 10;
+let changeVisibleLimit = CHANGE_PAGE_SIZE;
 let activeChangeTab = 'author';
+let branchIntentChangeSpaceId = '';
 let changeRequestToken = 0;
 let isChangeLoading = false;
 let changeErrorMessage = '';
@@ -652,7 +675,24 @@ function createChangeRepoChip(repository) {
   return chip;
 }
 
-// 生成一条编码记录列表项：只展示客户端、时间、仓库、作者说明状态与标题，点击进入详情页。
+// 生成分支标签：拼接记录捕获时的分支名，多个仓库分支以圆点分隔并保留换行提示。
+function createChangeBranchChip(branches) {
+  const names = Array.isArray(branches)
+    ? branches.filter((branch) => typeof branch === 'string' && branch.trim().length > 0)
+    : [];
+  if (names.length === 0) return null;
+  const chip = document.createElement('span');
+  chip.className = 'workspace-record-branch-chip';
+  chip.title = names.join('\n');
+  const icon = document.createElement('span');
+  icon.className = 'workspace-record-branch-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '⑂';
+  chip.append(icon, document.createTextNode(names.join(' · ')));
+  return chip;
+}
+
+// 生成一条编码记录列表项：只展示客户端、时间、分支、仓库、作者说明状态与标题，点击进入详情页。
 function createChangeRecordCard(record) {
   const card = document.createElement('article');
   card.className = 'workspace-record-card';
@@ -674,6 +714,9 @@ function createChangeRecordCard(record) {
     time.textContent = capturedAt;
     meta.append(time);
   }
+
+  const branchChip = createChangeBranchChip(record.branches);
+  if (branchChip) meta.append(branchChip);
 
   for (const repository of record.repositories || []) {
     meta.append(createChangeRepoChip(repository));
@@ -794,7 +837,7 @@ function renderChangeRepoOptions() {
   changeRepoSelect.value = changeRepoFilter;
 }
 
-// 同步统计、筛选标签与列表内容；加载中、出错、无记录和无匹配时显示对应空状态，并保留卡片焦点。
+// 同步统计、筛选标签与当前页列表内容；加载中、出错、无记录和无匹配时显示对应空状态，并保留卡片焦点。
 function renderChangeRecords() {
   updateChangeRailBadge();
   changeStatTotal.textContent = `${changeCounts.total} 条编码记录`;
@@ -806,8 +849,10 @@ function renderChangeRecords() {
 
   const focusedRecordId = document.activeElement?.closest?.('.workspace-record-card')?.dataset.recordId;
   const visible = getVisibleChangeRecords();
-  changeRecordList.replaceChildren(...visible.map((record) => createChangeRecordCard(record)));
+  const shown = visible.slice(0, changeVisibleLimit);
+  changeRecordList.replaceChildren(...shown.map((record) => createChangeRecordCard(record)));
   changeRecordList.hidden = visible.length === 0;
+  renderChangeLoadMore(visible.length);
   if (focusedRecordId) {
     const focusedCard = [...changeRecordList.children]
       .find((card) => card.dataset.recordId === focusedRecordId);
@@ -825,6 +870,22 @@ function renderChangeRecords() {
   changeEmptyState.hidden = visible.length > 0;
 }
 
+// 输入当前筛选后的记录总数，更新“更多”分页按钮与“已显示/总数”提示；不足一页时隐藏。
+function renderChangeLoadMore(total) {
+  const remaining = Math.max(0, total - changeVisibleLimit);
+  const hasMore = remaining > 0;
+  changeLoadMoreWrap.hidden = !hasMore;
+  if (!hasMore) return;
+  changeLoadMoreCount.textContent = tr('已显示 {0} / {1} 条', [Math.min(changeVisibleLimit, total), total]);
+  changeLoadMoreButton.textContent = tr('更多（剩余 {0} 条）', [remaining]);
+}
+
+// 筛选条件变化时把作者说明列表重置回第一页并重新渲染。
+function resetChangeRecordPage() {
+  changeVisibleLimit = CHANGE_PAGE_SIZE;
+  renderChangeRecords();
+}
+
 // 切换项目空间时清空筛选和列表状态，并重新填充仓库下拉选项。
 function resetChangeView() {
   closeDiffDrawer({ restoreFocus: false });
@@ -838,7 +899,9 @@ function resetChangeView() {
   changeStatusFilter = 'all';
   changeRepoFilter = 'all';
   changeQuery = '';
+  changeVisibleLimit = CHANGE_PAGE_SIZE;
   activeChangeTab = 'author';
+  branchIntentChangeSpaceId = '';
   setChangeTab('author', { load: false });
   changeErrorMessage = '';
   isChangeLoading = false;
@@ -870,8 +933,17 @@ function setChangeTab(tab, options = {}) {
   changeAuthorPanel.hidden = next !== 'author';
   changeInferencePanel.hidden = next !== 'inference';
   if (options.load === false || !activeSpace || workspaceChangeView.hidden) return;
-  if (next === 'inference') mountBranchIntent('change');
+  if (next === 'inference') ensureBranchIntentChangeMounted();
   else void loadChangeRecords();
+}
+
+// 确保当前空间的推断面板已挂载且保留原有预览状态，避免在作者说明与推断 Tab 间切换时重复加载预览。
+function ensureBranchIntentChangeMounted() {
+  if (!activeSpace || workspaceChangeView.hidden) return;
+  if (branchIntentChangeSpaceId === activeSpace.directoryName) return;
+  if (!window.WhyWeaveBranchIntent?.mount) return;
+  mountBranchIntent('change');
+  branchIntentChangeSpaceId = activeSpace.directoryName;
 }
 
 // 从主进程读取当前空间的编码记录；已有列表时静默刷新，切换空间后丢弃过期结果。
@@ -2336,9 +2408,10 @@ async function openIntentCodeLocation(location) {
   );
 }
 
-// 在文件阅读器、变更理解列表/详情和项目变更之间切换；详情页沿用“变更理解”的导航高亮。
+// 在文件阅读器、搜索、变更理解列表/详情和项目变更之间切换；详情页沿用“变更理解”的导航高亮。
 function setWorkspaceView(view) {
   const showReader = view === 'reader';
+  const showSearch = view === 'search';
   const showChangeList = view === 'change';
   const showChangeDetail = view === 'change-detail';
   const showProjectDiff = view === 'project-diff';
@@ -2346,6 +2419,7 @@ function setWorkspaceView(view) {
   activeWorkspaceView = view;
   if (!showChangeDetail) closeDiffDrawer({ restoreFocus: false });
   readerView.hidden = !showReader;
+  workspaceSearchView.hidden = !showSearch;
   workspaceChangeView.hidden = !showChangeList;
   workspaceChangeDetail.hidden = !showChangeDetail;
   workspaceProjectDiffView.hidden = !showProjectDiff;
@@ -2358,7 +2432,14 @@ function setWorkspaceView(view) {
     else button.removeAttribute('aria-current');
   });
   if (showReader && monacoEditor) monacoEditor.layout();
-  if (showChangeList) setChangeTab(activeChangeTab);
+  if (showSearch) workspaceSearchInput.focus({ preventScroll: true });
+  if (showChangeList) {
+    if (activeSpace && window.WhyWeaveBranchIntent?.mount) {
+      mountBranchIntent('change');
+      branchIntentChangeSpaceId = activeSpace.directoryName;
+    }
+    setChangeTab(activeChangeTab);
+  }
   if (showProjectMaterials) mountBranchIntent('materials');
   if (showChangeDetail) {
     workspaceChangeDetail.scrollTop = 0;
@@ -2381,6 +2462,280 @@ function setWorkspaceView(view) {
 function showReaderTreeStatus(message) {
   readerTreeStatus.textContent = message;
   readerTreeStatus.hidden = !message;
+}
+
+// 判断当前运行平台是否使用 macOS 的 Command 键作为 Mod 修饰键。
+// 输入：无；输出：是否 macOS。
+function isMacPlatform() {
+  return window.whyWeave?.platform === 'darwin';
+}
+
+// 将内部快捷键字符串转换为当前平台可读的展示文本。
+// 输入：accelerator 内部快捷键；输出：界面展示字符串。
+function formatShortcutDisplay(accelerator) {
+  const mac = isMacPlatform();
+  const labels = {
+    Mod: mac ? '⌘' : 'Ctrl',
+    Ctrl: mac ? '⌃' : 'Ctrl',
+    Alt: mac ? '⌥' : 'Alt',
+    Shift: mac ? '⇧' : 'Shift',
+  };
+  const tokens = String(accelerator || '').split('+').filter(Boolean);
+  if (mac) return tokens.map((token) => labels[token] || token).join('');
+  return tokens.map((token) => labels[token] || token).join('+');
+}
+
+// 解析内部快捷键字符串为修饰键集合和按键名。
+// 输入：accelerator 内部快捷键；输出：{ modifiers, key } 或 null。
+function parseShortcutAccelerator(accelerator) {
+  const tokens = String(accelerator || '').split('+').map((token) => token.trim()).filter(Boolean);
+  if (tokens.length < 2) return null;
+  const modifiers = new Set();
+  let key = null;
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (lower === 'mod') modifiers.add('Mod');
+    else if (lower === 'ctrl') modifiers.add('Ctrl');
+    else if (lower === 'alt') modifiers.add('Alt');
+    else if (lower === 'shift') modifiers.add('Shift');
+    else if (key === null) key = token.toUpperCase();
+    else return null;
+  }
+  if (!key) return null;
+  return { modifiers, key };
+}
+
+// 判断键盘事件是否与指定内部快捷键完全匹配。
+// 输入：event KeyboardEvent、accelerator 内部快捷键；输出：是否匹配。
+function matchesShortcut(event, accelerator) {
+  const parsed = parseShortcutAccelerator(accelerator);
+  if (!parsed) return false;
+  const mac = isMacPlatform();
+  const modifiers = parsed.modifiers;
+  const expectedMeta = mac && modifiers.has('Mod');
+  const expectedCtrl = mac
+    ? modifiers.has('Ctrl')
+    : (modifiers.has('Mod') || modifiers.has('Ctrl'));
+  if (event.metaKey !== expectedMeta) return false;
+  if (event.ctrlKey !== expectedCtrl) return false;
+  if (event.altKey !== modifiers.has('Alt')) return false;
+  if (event.shiftKey !== modifiers.has('Shift')) return false;
+  const eventKey = event.key.length === 1 ? event.key.toUpperCase() : event.key.toUpperCase();
+  return eventKey === parsed.key;
+}
+
+// 把快捷键录制状态下的键盘事件转换为内部快捷键字符串。
+// 输入：event KeyboardEvent；输出：合法内部快捷键或 null。
+function acceleratorFromKeyboardEvent(event) {
+  if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return null;
+  const mac = isMacPlatform();
+  if (!mac && event.metaKey) return null;
+  const modifiers = [];
+  if (mac && event.metaKey) modifiers.push('Mod');
+  if (mac && event.ctrlKey) modifiers.push('Ctrl');
+  if (!mac && event.ctrlKey) modifiers.push('Mod');
+  if (event.altKey) modifiers.push('Alt');
+  if (event.shiftKey) modifiers.push('Shift');
+  if (!modifiers.some((token) => token === 'Mod' || token === 'Ctrl' || token === 'Alt')) return null;
+  const key = event.key.toUpperCase();
+  if (!/^[A-Z0-9]$/u.test(key) && !/^F([1-9]|1[0-2])$/u.test(key)) return null;
+  return [...modifiers, key].join('+');
+}
+
+// 根据当前快捷键配置刷新左侧搜索提示和设置页快捷键按钮。
+// 输入：无，读取 shortcutSettings 与 shortcutRecording；输出：无。
+function renderShortcutSettingsUi() {
+  const display = formatShortcutDisplay(shortcutSettings.search);
+  workspaceSearchShortcut.textContent = display;
+  workspaceSearchShortcut.title = tr('搜索工作区快捷键：{0}', [display]);
+  shortcutSearchInput.textContent = shortcutRecording
+    ? tr('请按下快捷键…')
+    : display;
+  shortcutSearchInput.classList.toggle('is-recording', shortcutRecording);
+  shortcutSearchInput.setAttribute('aria-label', tr('搜索工作区快捷键，当前为 {0}', [display]));
+}
+
+// 显示或清除快捷键设置状态提示。
+// 输入：message 文本、isError 是否错误；输出：无。
+function showShortcutSettingsStatus(message, isError = false) {
+  shortcutSettingsStatus.textContent = message || '';
+  shortcutSettingsStatus.classList.toggle('is-error', Boolean(message && isError));
+  shortcutSettingsStatus.hidden = !message;
+}
+
+// 从主进程读取快捷键配置并刷新界面，失败时保留当前配置。
+// 输入：options.silent 是否不显示读取错误；输出：读取后的 Promise。
+async function loadShortcutSettings(options = {}) {
+  try {
+    const result = await window.whyWeave.getShortcutSettings();
+    if (!result?.ok) {
+      if (!options.silent) showShortcutSettingsStatus(result?.message || tr('读取快捷键设置失败。'), true);
+      return;
+    }
+    shortcutSettings = { ...shortcutSettings, ...(result.shortcuts || {}) };
+    shortcutDefaults = { ...shortcutDefaults, ...(result.defaults || {}) };
+    renderShortcutSettingsUi();
+  } catch {
+    if (!options.silent) showShortcutSettingsStatus(tr('读取快捷键设置失败。'), true);
+  }
+}
+
+// 保存搜索工作区快捷键并同步到左侧搜索提示，失败时回显错误。
+// 输入：accelerator 内部快捷键；输出：保存完成的 Promise。
+async function saveSearchShortcut(accelerator) {
+  try {
+    const result = await window.whyWeave.saveShortcutSettings({ search: accelerator });
+    if (!result?.ok) {
+      showShortcutSettingsStatus(result?.message || tr('保存快捷键失败。'), true);
+      renderShortcutSettingsUi();
+      return;
+    }
+    shortcutSettings = { ...shortcutSettings, ...(result.shortcuts || {}) };
+    renderShortcutSettingsUi();
+    showShortcutSettingsStatus(tr('快捷键已保存。'));
+  } catch {
+    renderShortcutSettingsUi();
+    showShortcutSettingsStatus(tr('保存快捷键失败，请重试。'), true);
+  }
+}
+
+// 打开快捷键设置面板时刷新配置并清除旧提示。
+// 输入：无；输出：加载完成的 Promise。
+async function loadShortcutSettingsPanel() {
+  showShortcutSettingsStatus('');
+  renderShortcutSettingsUi();
+  await loadShortcutSettings();
+}
+
+// 清空搜索面板内容并恢复初始提示，同时取消待执行的搜索请求。
+// 输入：无，读取 workspaceSearchInput；输出：无。
+function clearWorkspaceSearch() {
+  if (workspaceSearchTimer) {
+    clearTimeout(workspaceSearchTimer);
+    workspaceSearchTimer = null;
+  }
+  workspaceSearchRequestToken += 1;
+  workspaceSearchInput.value = '';
+  workspaceSearchResults.replaceChildren();
+  workspaceSearchSummary.textContent = tr('输入关键词搜索文件路径和内容。');
+  workspaceSearchClear.hidden = true;
+}
+
+// 根据搜索接口响应渲染搜索面板结果，点击结果切回阅读器并定位到对应行。
+// 输入：space 发起搜索时的项目空间、results 结果数组、truncated 是否截断；输出：无。
+function renderWorkspaceSearchResults(space, results, truncated) {
+  workspaceSearchResults.replaceChildren();
+  if (results.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'workspace-search-empty';
+    empty.textContent = tr('没有找到匹配的文件或内容。');
+    workspaceSearchResults.append(empty);
+    workspaceSearchSummary.textContent = tr('找到 0 个结果');
+    return;
+  }
+  const fragments = results.map((result) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'workspace-search-result';
+    const pathRow = document.createElement('span');
+    pathRow.className = 'workspace-search-result-path';
+    const name = document.createElement('span');
+    name.className = 'workspace-search-result-name';
+    name.textContent = result.name || result.path.split('/').at(-1) || result.path;
+    const location = document.createElement('span');
+    location.className = 'workspace-search-result-location';
+    const repo = space.repositories[result.repositoryIndex];
+    const repoName = repo ? getRepositoryName(repo.path) : '';
+    const parentPath = result.path.includes('/') ? result.path.slice(0, result.path.lastIndexOf('/')) : '';
+    const parts = [result.matchType === 'content' && result.line ? tr('行 {0}', [result.line]) : tr('路径匹配')];
+    if (repoName) parts.push(repoName);
+    if (parentPath) parts.push(parentPath);
+    location.textContent = parts.join(' · ');
+    location.title = result.path;
+    pathRow.append(name, location);
+    button.append(pathRow);
+    if (result.matchType === 'content' && result.snippet) {
+      const snippet = document.createElement('span');
+      snippet.className = 'workspace-search-result-snippet';
+      snippet.textContent = result.snippet;
+      button.append(snippet);
+    }
+    button.title = result.path;
+    button.addEventListener('click', () => {
+      const line = Number(result.line);
+      const column = Number(result.column);
+      setWorkspaceView('reader');
+      void openReaderFile(
+        result.repositoryIndex,
+        { path: result.path, name: result.name || result.path.split('/').at(-1) || result.path },
+        Number.isFinite(line) && line > 0
+          ? { startRow: line - 1, startColumn: Number.isFinite(column) && column > 0 ? column - 1 : 0 }
+          : null,
+      );
+    });
+    return button;
+  });
+  workspaceSearchResults.append(...fragments);
+  workspaceSearchSummary.textContent = truncated
+    ? tr('找到 {0} 个结果（仅显示前 {0} 条）', [results.length])
+    : tr('找到 {0} 个结果', [results.length]);
+}
+
+// 调用主进程搜索当前项目空间，并忽略已过期或空间切换后的响应。
+// 输入：query 搜索关键词；输出：搜索完成的 Promise。
+async function runWorkspaceSearch(query) {
+  const space = activeSpace;
+  if (!space) return;
+  const token = ++workspaceSearchRequestToken;
+  workspaceSearchSummary.textContent = tr('正在搜索…');
+  try {
+    const result = await window.whyWeave.searchWorkspace({
+      spaceDirectoryName: space.directoryName,
+      query,
+    });
+    if (token !== workspaceSearchRequestToken || activeSpace !== space) return;
+    if (workspaceSearchInput.value.trim() !== query) return;
+    if (!result?.ok) {
+      workspaceSearchResults.replaceChildren();
+      workspaceSearchSummary.textContent = result?.message || tr('搜索失败，请重试。');
+      return;
+    }
+    renderWorkspaceSearchResults(space, Array.isArray(result.results) ? result.results : [], result.truncated === true);
+  } catch {
+    if (token !== workspaceSearchRequestToken || activeSpace !== space) return;
+    workspaceSearchResults.replaceChildren();
+    workspaceSearchSummary.textContent = tr('搜索失败，请重试。');
+  }
+}
+
+// 处理搜索面板输入：空内容恢复初始提示，非空内容防抖后发起搜索。
+// 输入：无，读取 workspaceSearchInput；输出：无。
+function handleWorkspaceSearchInput() {
+  const query = workspaceSearchInput.value.trim();
+  if (workspaceSearchTimer) {
+    clearTimeout(workspaceSearchTimer);
+    workspaceSearchTimer = null;
+  }
+  if (!query) {
+    clearWorkspaceSearch();
+    return;
+  }
+  workspaceSearchClear.hidden = false;
+  workspaceSearchResults.replaceChildren();
+  workspaceSearchSummary.textContent = tr('正在搜索…');
+  workspaceSearchTimer = setTimeout(() => {
+    workspaceSearchTimer = null;
+    if (workspaceSearchInput.value.trim() === query) void runWorkspaceSearch(query);
+  }, 180);
+}
+
+// 切换到搜索视图并聚焦搜索输入框，供左侧导航和全局快捷键共用。
+// 输入：无；输出：无。
+function focusWorkspaceSearch() {
+  if (!activeSpace) return;
+  if (activeWorkspaceView !== 'search') setWorkspaceView('search');
+  if (workspaceSearchInput.value) workspaceSearchInput.select();
+  else workspaceSearchInput.focus();
 }
 
 // 按需加载 Monaco（本地 AMD 构建），只创建一次编辑器实例。
@@ -2900,12 +3255,23 @@ const READER_REFERENCE_ROLE_LABELS = {
   write: '写入',
 };
 
+const READER_REFERENCE_METHOD_LABELS = {
+  import_path: '导入路径',
+  lexical_scope: '词法作用域',
+  static_type: '静态类型',
+};
+
 function getReaderDeclarationKindLabel(kind) {
-  return READER_DECLARATION_KIND_LABELS[kind] || kind || '符号';
+  return tr(READER_DECLARATION_KIND_LABELS[kind] || kind || '符号');
 }
 
 function getReaderReferenceRoleLabel(role) {
-  return READER_REFERENCE_ROLE_LABELS[role] || role || '引用';
+  return tr(READER_REFERENCE_ROLE_LABELS[role] || role || '引用');
+}
+
+function getReaderReferenceMethodLabel(method) {
+  if (!method) return '';
+  return tr(READER_REFERENCE_METHOD_LABELS[method] || method);
 }
 
 function getActiveReaderTab() {
@@ -2917,40 +3283,44 @@ function getReaderIndexStatusMeta(status) {
   const syntax = status?.syntaxStatus || 'empty';
   const binding = status?.bindingStatus || 'empty';
   if (syntax === 'scanning') {
-    return { label: '索引中', className: 'is-busy', notice: '正在后台建立索引，可以继续阅读文件。' };
+    return {
+      label: tr('索引中'),
+      className: 'is-busy',
+      notice: tr('正在后台建立索引，可以继续阅读文件。'),
+    };
   }
   if (syntax === 'empty' || syntax === 'evicted') {
     return {
-      label: syntax === 'evicted' ? '已清理' : '未索引',
+      label: tr(syntax === 'evicted' ? '已清理' : '未索引'),
       className: '',
-      notice: '索引将在后台自动建立。',
+      notice: tr('索引将在后台自动建立。'),
     };
   }
   if (syntax === 'error') {
     return {
-      label: '索引失败',
+      label: tr('索引失败'),
       className: 'is-error',
-      notice: status.errorMessage || '索引失败。',
+      notice: tr(status.errorMessage || '索引失败。'),
     };
   }
   if (syntax === 'truncated') {
     return {
-      label: '索引已截断',
+      label: tr('索引已截断'),
       className: 'is-warn',
-      notice: '索引达到文件数量或单文件大小上限，部分文件未纳入索引。',
+      notice: tr('索引达到文件数量或单文件大小上限，部分文件未纳入索引。'),
     };
   }
   if (syntax === 'partial') {
     return {
-      label: '索引不完整',
+      label: tr('索引不完整'),
       className: 'is-warn',
-      notice: status.errorMessage || '上次索引未完整完成（已取消或部分失败），仅展示已保留的结果。',
+      notice: tr(status.errorMessage || '上次索引未完整完成（已取消或部分失败），仅展示已保留的结果。'),
     };
   }
   let notice = '';
-  if (binding === 'partial') notice = '部分引用未能完成绑定，精确引用计数可能不完整。';
+  if (binding === 'partial') notice = tr('部分引用未能完成绑定，精确引用计数可能不完整。');
   return {
-    label: binding === 'pending' ? '绑定中' : '已索引',
+    label: tr(binding === 'pending' ? '绑定中' : '已索引'),
     className: 'is-ready',
     notice,
   };
@@ -2959,10 +3329,12 @@ function getReaderIndexStatusMeta(status) {
 // 将扫描进度对象转换为进度条百分比与可读文本。
 function formatReaderIndexProgress(progress) {
   const data = progress || {};
-  if (data.phase === 'walking') return { percent: null, text: '正在枚举仓库文件…' };
-  if (data.phase === 'cleanup') return { percent: null, text: '正在清理已移除文件…' };
-  if (data.phase === 'done') return { percent: 100, text: `索引完成（${Number(data.total) || 0} 个文件）` };
-  if (data.phase === 'cancelled') return { percent: null, text: '索引已取消' };
+  if (data.phase === 'walking') return { percent: null, text: tr('正在枚举仓库文件…') };
+  if (data.phase === 'cleanup') return { percent: null, text: tr('正在清理已移除文件…') };
+  if (data.phase === 'done') {
+    return { percent: 100, text: tr('索引完成（{0} 个文件）', [Number(data.total) || 0]) };
+  }
+  if (data.phase === 'cancelled') return { percent: null, text: tr('索引已取消') };
   const total = Number(data.total) || 0;
   const processed = Number(data.processed) || 0;
   const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : null;
@@ -3005,12 +3377,12 @@ function setReaderIndexNotice(message, isError = false) {
 function renderReaderIndexStatusUI() {
   const state = readerIndexState;
   if (!state || !state.status) {
-    readerIndexStatus.textContent = '未索引';
+    readerIndexStatus.textContent = tr('未索引');
     readerIndexStatus.className = 'reader-index-status';
     readerIndexActions.hidden = true;
     readerIndexCancel.hidden = true;
     readerIndexProgress.hidden = true;
-    setReaderIndexNotice('索引将在后台自动建立。');
+    setReaderIndexNotice(tr('索引将在后台自动建立。'));
     return;
   }
   const status = state.status;
@@ -3086,11 +3458,14 @@ function renderReaderEditorReferenceCounts(tab, declarations) {
       range: new window.monaco.Range(lineNumber, startColumn, lineNumber, endColumn),
       options: {
         after: {
-          content: `  ${resolvedCount} 处引用`,
+          content: `  ${tr('{0} 处引用', [resolvedCount])}`,
           inlineClassName: `reader-editor-ref-count reader-editor-ref-symbol-${declaration.symbolId}`,
         },
         hoverMessage: {
-          value: `${declaration.qualifiedName || symbolName}：已解析 ${resolvedCount} 处引用，可能候选 ${candidateCount} 处；点击查看引用列表`,
+          value: tr(
+            '{0}：已解析 {1} 处引用，可能候选 {2} 处；点击查看引用列表',
+            [declaration.qualifiedName || symbolName, resolvedCount, candidateCount],
+          ),
         },
         stickiness: window.monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
@@ -3106,7 +3481,10 @@ function createReaderDeclarationItem(declaration) {
   item.type = 'button';
   item.className = 'reader-declaration-item';
   item.dataset.symbolId = String(declaration.symbolId);
-  item.title = `${declaration.qualifiedName || declaration.name} · 已解析 ${declaration.resolvedCount} 处引用 · 可能候选 ${declaration.candidateCount} 处；点击跳转，右键查找引用`;
+  item.title = tr(
+    '{0} · 已解析 {1} 处引用 · 可能候选 {2} 处；点击跳转，右键查找引用',
+    [declaration.qualifiedName || declaration.name, declaration.resolvedCount, declaration.candidateCount],
+  );
   const kind = document.createElement('span');
   kind.className = 'reader-declaration-kind';
   kind.textContent = getReaderDeclarationKindLabel(declaration.kind);
@@ -3117,12 +3495,12 @@ function createReaderDeclarationItem(declaration) {
   counts.className = 'reader-declaration-counts';
   const resolved = document.createElement('span');
   resolved.className = 'reader-count-badge';
-  resolved.textContent = `已解析 ${declaration.resolvedCount}`;
+  resolved.textContent = tr('已解析 {0}', [declaration.resolvedCount]);
   counts.append(resolved);
   if (declaration.candidateCount > 0) {
     const candidate = document.createElement('span');
     candidate.className = 'reader-count-badge has-candidates';
-    candidate.textContent = `候选 ${declaration.candidateCount}`;
+    candidate.textContent = tr('候选 {0}', [declaration.candidateCount]);
     counts.append(candidate);
   }
   item.append(kind, name, counts);
@@ -3140,28 +3518,28 @@ function renderReaderDeclarations() {
   readerDeclarations.replaceChildren();
   const state = readerIndexState;
   if (!state || !state.status) {
-    renderReaderDeclarationsMessage('打开已索引文件后显示声明与引用计数。');
+    renderReaderDeclarationsMessage(tr('打开已索引文件后显示声明与引用计数。'));
     return;
   }
   const syntax = state.status.syntaxStatus;
   if (syntax === 'scanning') {
-    renderReaderDeclarationsMessage('正在建立索引，完成后显示声明与引用计数…');
+    renderReaderDeclarationsMessage(tr('正在建立索引，完成后显示声明与引用计数…'));
     return;
   }
   if (syntax === 'empty' || syntax === 'evicted') {
-    renderReaderDeclarationsMessage('正在后台自动建立索引，完成后显示声明与引用计数…');
+    renderReaderDeclarationsMessage(tr('正在后台自动建立索引，完成后显示声明与引用计数…'));
     return;
   }
   if (readerIndexDeclarations.length === 0) {
     const file = state.file;
     if (!file) {
-      renderReaderDeclarationsMessage('该文件尚未纳入索引。');
+      renderReaderDeclarationsMessage(tr('该文件尚未纳入索引。'));
     } else if (file.parseStatus === 'unsupported') {
-      renderReaderDeclarationsMessage('当前语言未接入索引（首批支持 Java、JavaScript、Python），不显示引用计数。');
+      renderReaderDeclarationsMessage(tr('当前语言未接入索引（首批支持 Java、JavaScript、Python），不显示引用计数。'));
     } else if (file.parseStatus === 'parse_error') {
-      renderReaderDeclarationsMessage('该文件解析失败，声明与引用计数不可用。');
+      renderReaderDeclarationsMessage(tr('该文件解析失败，声明与引用计数不可用。'));
     } else {
-      renderReaderDeclarationsMessage('该文件没有可显示的类、方法或函数声明。');
+      renderReaderDeclarationsMessage(tr('该文件没有可显示的类、方法或函数声明。'));
     }
     return;
   }
@@ -3189,7 +3567,7 @@ async function loadReaderDeclarationsForTab(tab) {
     readerDeclarationCount.textContent = '';
     clearReaderEditorReferenceCounts(tab);
     if (readerIndexState && readerIndexState.tabKey === tab.key) readerIndexState.file = null;
-    renderReaderDeclarationsMessage(result?.message || '读取声明索引失败。');
+    renderReaderDeclarationsMessage(tr(result?.message || '读取声明索引失败。'));
     return;
   }
   readerIndexDeclarations = Array.isArray(result.declarations) ? result.declarations : [];
@@ -3200,7 +3578,7 @@ async function loadReaderDeclarationsForTab(tab) {
       renderReaderIndexStatusUI();
     }
   }
-  readerDeclarationCount.textContent = `${readerIndexDeclarations.length} 个`;
+  readerDeclarationCount.textContent = tr('{0} 个', [readerIndexDeclarations.length]);
   renderReaderDeclarations();
   renderReaderEditorReferenceCounts(tab, readerIndexDeclarations);
 }
@@ -3241,8 +3619,8 @@ async function refreshReaderIndexForActiveTab() {
     readerIndexDeclarations = [];
     readerDeclarationCount.textContent = '';
     renderReaderIndexStatusUI();
-    setReaderIndexNotice(result?.message || '读取索引状态失败。', true);
-    renderReaderDeclarationsMessage('无法读取索引状态。');
+    setReaderIndexNotice(tr(result?.message || '读取索引状态失败。'), true);
+    renderReaderDeclarationsMessage(tr('无法读取索引状态。'));
     return;
   }
   const status = result.status || {};
@@ -3261,14 +3639,14 @@ async function refreshReaderIndexForActiveTab() {
   if (status.syntaxStatus === 'scanning') {
     readerDeclarationsToken += 1;
     clearReaderEditorReferenceCounts(tab);
-    renderReaderDeclarationsMessage('正在建立索引，完成后显示声明与引用计数…');
+    renderReaderDeclarationsMessage(tr('正在建立索引，完成后显示声明与引用计数…'));
     scheduleReaderIndexPoll(space, tabKey, tab.repositoryIndex);
     return;
   }
   if (status.syntaxStatus === 'empty' || status.syntaxStatus === 'evicted') {
     readerDeclarationsToken += 1;
     clearReaderEditorReferenceCounts(tab);
-    renderReaderDeclarationsMessage('正在后台自动建立索引，完成后显示声明与引用计数…');
+    renderReaderDeclarationsMessage(tr('正在后台自动建立索引，完成后显示声明与引用计数…'));
     scheduleReaderIndexPoll(space, tabKey, tab.repositoryIndex);
     return;
   }
@@ -3282,7 +3660,7 @@ async function cancelReaderIndexForActiveTab() {
   if (!space || !tab) return;
   const repositoryIndex = tab.repositoryIndex;
   readerIndexCancel.disabled = true;
-  setReaderIndexNotice('正在取消索引…');
+  setReaderIndexNotice(tr('正在取消索引…'));
   let result = null;
   try {
     result = await window.whyWeave.cancelIndexing({
@@ -3293,7 +3671,7 @@ async function cancelReaderIndexForActiveTab() {
     result = null;
   }
   if (activeSpace !== space) return;
-  if (!result?.ok) setReaderIndexNotice(result?.message || '取消索引失败。', true);
+  if (!result?.ok) setReaderIndexNotice(tr(result?.message || '取消索引失败。'), true);
   setTimeout(() => {
     const current = getActiveReaderTab();
     if (activeSpace === space && current && current.repositoryIndex === repositoryIndex) {
@@ -3348,9 +3726,9 @@ function revealReaderPosition(location) {
 }
 
 function formatReaderReferenceMeta(item) {
-  const parts = [`行 ${(Number(item.startRow) || 0) + 1}`];
+  const parts = [tr('行 {0}', [(Number(item.startRow) || 0) + 1])];
   if (item.role) parts.push(getReaderReferenceRoleLabel(item.role));
-  if (item.method) parts.push(item.method);
+  if (item.method) parts.push(getReaderReferenceMethodLabel(item.method));
   return parts.join(' · ');
 }
 
@@ -3381,7 +3759,7 @@ function appendReaderReferenceGroup(container, title, items, repositoryIndex, em
   group.className = 'reader-reference-group';
   const heading = document.createElement('div');
   heading.className = 'reader-reference-group-title';
-  heading.textContent = `${title}（${items.length}）`;
+  heading.textContent = tr('{0}（{1}）', [title, items.length]);
   group.append(heading);
   if (items.length === 0) {
     if (emptyText) {
@@ -3396,7 +3774,7 @@ function appendReaderReferenceGroup(container, title, items, repositoryIndex, em
     if (items.length > shown.length) {
       const note = document.createElement('p');
       note.className = 'reader-index-placeholder';
-      note.textContent = `仅展示前 ${shown.length} 条，共 ${items.length} 条。`;
+      note.textContent = tr('仅展示前 {0} 条，共 {1} 条。', [shown.length, items.length]);
       group.append(note);
     }
   }
@@ -3408,12 +3786,12 @@ function appendReaderCandidateGroup(container, items, repositoryIndex) {
   group.className = 'reader-reference-group';
   const heading = document.createElement('div');
   heading.className = 'reader-reference-group-title';
-  heading.textContent = `可能候选（${items.length}）`;
+  heading.textContent = tr('可能候选（{0}）', [items.length]);
   group.append(heading);
   if (items.length === 0) {
     const placeholder = document.createElement('p');
     placeholder.className = 'reader-index-placeholder';
-    placeholder.textContent = '暂无可能候选';
+    placeholder.textContent = tr('暂无可能候选');
     group.append(placeholder);
     container.append(group);
     return;
@@ -3426,14 +3804,14 @@ function appendReaderCandidateGroup(container, items, repositoryIndex) {
     summary.textContent = `${item.filePath}:${(Number(item.startRow) || 0) + 1} · ${getReaderReferenceRoleLabel(item.role)}`;
     const reason = document.createElement('p');
     reason.className = 'reader-candidate-reason';
-    const parts = [`解析状态：可能候选（${item.status || 'ambiguous'}）`];
-    if (item.method) parts.push(`解析方法：${item.method}`);
-    if (item.reason) parts.push(`原因：${item.reason}`);
+    const parts = [tr('解析状态：可能候选（{0}）', [item.status || 'ambiguous'])];
+    if (item.method) parts.push(tr('解析方法：{0}', [getReaderReferenceMethodLabel(item.method)]));
+    if (item.reason) parts.push(tr('原因：{0}', [tr(item.reason)]));
     reason.textContent = parts.join(' · ');
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'reader-reference-item';
-    open.textContent = '打开位置';
+    open.textContent = tr('打开位置');
     open.addEventListener('click', () => {
       void openReaderFile(
         repositoryIndex,
@@ -3447,7 +3825,7 @@ function appendReaderCandidateGroup(container, items, repositoryIndex) {
   if (items.length > shown.length) {
     const note = document.createElement('p');
     note.className = 'reader-index-placeholder';
-    note.textContent = `仅展示前 ${shown.length} 条，共 ${items.length} 条。`;
+    note.textContent = tr('仅展示前 {0} 条，共 {1} 条。', [shown.length, items.length]);
     group.append(note);
   }
   container.append(group);
@@ -3464,19 +3842,19 @@ function renderReaderReferences(result, repositoryIndex) {
   const unsupported = Array.isArray(result.unsupported) ? result.unsupported : [];
   const metaParts = [
     `${kindLabel} ${symbol.qualifiedName || symbol.name}`,
-    `已解析 ${resolved.length}`,
-    `可能候选 ${candidates.length}`,
+    tr('已解析 {0}', [resolved.length]),
+    tr('可能候选 {0}', [candidates.length]),
   ];
-  if (unresolved.length > 0) metaParts.push(`未解析 ${unresolved.length}`);
-  if (unsupported.length > 0) metaParts.push(`不支持 ${unsupported.length}`);
+  if (unresolved.length > 0) metaParts.push(tr('未解析 {0}', [unresolved.length]));
+  if (unsupported.length > 0) metaParts.push(tr('不支持 {0}', [unsupported.length]));
   readerReferencesSymbol.textContent = metaParts.join(' · ');
-  appendReaderReferenceGroup(readerReferences, '已解析引用', resolved, repositoryIndex, '暂无已解析引用');
+  appendReaderReferenceGroup(readerReferences, tr('已解析引用'), resolved, repositoryIndex, tr('暂无已解析引用'));
   appendReaderCandidateGroup(readerReferences, candidates, repositoryIndex);
   if (unresolved.length > 0) {
-    appendReaderReferenceGroup(readerReferences, '未解析引用（同名但未绑定）', unresolved, repositoryIndex);
+    appendReaderReferenceGroup(readerReferences, tr('未解析引用（同名但未绑定）'), unresolved, repositoryIndex);
   }
   if (unsupported.length > 0) {
-    appendReaderReferenceGroup(readerReferences, '不支持引用（语言未接入）', unsupported, repositoryIndex);
+    appendReaderReferenceGroup(readerReferences, tr('不支持引用（语言未接入）'), unsupported, repositoryIndex);
   }
 }
 
@@ -3491,11 +3869,11 @@ async function openReaderReferencesForDeclaration(declaration) {
   readerIndexPanel.hidden = false;
   readerDeclarationsSection.hidden = true;
   readerReferencesSection.hidden = false;
-  readerReferencesTitle.textContent = '引用';
+  readerReferencesTitle.textContent = tr('引用');
   readerReferencesSymbol.textContent = `${getReaderDeclarationKindLabel(declaration.kind)} ${declaration.qualifiedName || declaration.name}`;
   const loading = document.createElement('p');
   loading.className = 'reader-index-placeholder';
-  loading.textContent = '正在读取引用列表…';
+  loading.textContent = tr('正在读取引用列表…');
   readerReferences.replaceChildren(loading);
   let result = null;
   try {
@@ -3515,14 +3893,14 @@ async function openReaderReferencesForDeclaration(declaration) {
   if (!result?.ok) {
     const message = document.createElement('p');
     message.className = 'reader-index-placeholder';
-    message.textContent = result?.message || '读取引用列表失败。';
+    message.textContent = tr(result?.message || '读取引用列表失败。');
     readerReferences.replaceChildren(message);
     return;
   }
   if (result.status === 'empty' || result.status === 'evicted') {
     const message = document.createElement('p');
     message.className = 'reader-index-placeholder';
-    message.textContent = '尚未建立索引或无可用索引，无法查看引用列表。';
+    message.textContent = tr('尚未建立索引或无可用索引，无法查看引用列表。');
     readerReferences.replaceChildren(message);
     return;
   }
@@ -3530,8 +3908,8 @@ async function openReaderReferencesForDeclaration(declaration) {
     const message = document.createElement('p');
     message.className = 'reader-index-placeholder';
     message.textContent = result.status === 'scanning'
-      ? '索引仍在建立中，该符号尚未完成索引。'
-      : '未找到该符号的索引记录。';
+      ? tr('索引仍在建立中，该符号尚未完成索引。')
+      : tr('未找到该符号的索引记录。');
     readerReferences.replaceChildren(message);
     return;
   }
@@ -3541,7 +3919,7 @@ async function openReaderReferencesForDeclaration(declaration) {
 function resetReaderReferencesPanel() {
   readerReferencesToken += 1;
   readerReferences.replaceChildren();
-  readerReferencesTitle.textContent = '引用';
+  readerReferencesTitle.textContent = tr('引用');
   readerReferencesSymbol.textContent = '';
   readerReferencesSection.hidden = true;
   readerDeclarationsSection.hidden = false;
@@ -3561,11 +3939,11 @@ function resetReaderIndexPanel() {
   readerReferencesSection.hidden = true;
   readerIndexPanel.hidden = true;
   readerReferences.replaceChildren();
-  readerReferencesTitle.textContent = '引用';
+  readerReferencesTitle.textContent = tr('引用');
   readerReferencesSymbol.textContent = '';
   readerDeclarationCount.textContent = '';
   renderReaderIndexStatusUI();
-  renderReaderDeclarationsMessage('打开文件后显示声明与引用计数。');
+  renderReaderDeclarationsMessage(tr('打开文件后显示声明与引用计数。'));
   hideReaderSymbolMenu();
 }
 
@@ -4754,6 +5132,11 @@ async function restoreChangeDetailLocation(space, recordId, restoreToken) {
 async function restoreSpaceViewLocation(space, restoreToken) {
   const saved = navigationState.spaces?.[space.directoryName] || null;
   const savedView = saved?.view || 'reader';
+  if (savedView === 'search') {
+    setWorkspaceView('search');
+    void loadChangeRecords();
+    return;
+  }
   if (savedView === 'change') {
     setWorkspaceView('change');
     return;
@@ -4859,9 +5242,11 @@ async function renderSpaceView(space) {
     workspaceChangeSpaceName.textContent = space.name;
     projectDiffSpaceName.textContent = space.name;
     workspaceMaterialsSpaceName.textContent = space.name;
+    workspaceSearchSpaceName.textContent = space.name;
     activeSpace = space;
     activeWorkspaceView = 'reader';
     resetReader();
+    clearWorkspaceSearch();
     resetChangeView();
     resetProjectDiffView();
     resetWorkspaceTerminal();
@@ -5164,7 +5549,7 @@ async function loadLlmSettingsPanel() {
 // 切换设置弹窗内的分类标签与面板，并加载对应配置数据。
 // 输入：分类标识 'ai'、'hook' 或 'language'；输出：加载完成后的 Promise。
 async function activateSettingsSection(section) {
-  const next = ['ai', 'hook', 'language'].includes(section) ? section : 'ai';
+  const next = ['ai', 'hook', 'language', 'shortcuts'].includes(section) ? section : 'ai';
   settingsNavItems.forEach((item) => {
     const active = item.dataset.settingsSection === next;
     item.classList.toggle('active', active);
@@ -5173,19 +5558,22 @@ async function activateSettingsSection(section) {
   settingsPanelAi.hidden = next !== 'ai';
   settingsPanelHook.hidden = next !== 'hook';
   settingsPanelLanguage.hidden = next !== 'language';
+  settingsPanelShortcuts.hidden = next !== 'shortcuts';
   if (next === 'ai') {
     await loadLlmSettingsPanel();
   } else if (next === 'hook') {
     await loadHookSettingsPanel();
-  } else {
+  } else if (next === 'language') {
     await loadLanguageSettingsPanel();
+  } else {
+    await loadShortcutSettingsPanel();
   }
 }
 
 // 打开设置弹窗并定位到指定分类。
 // 输入：可选分类标识 'ai'、'hook' 或 'language'，默认 'ai'；输出：完整加载后的 Promise。
 async function openSettingsModal(section = 'ai') {
-  const next = ['ai', 'hook', 'language'].includes(section) ? section : 'ai';
+  const next = ['ai', 'hook', 'language', 'shortcuts'].includes(section) ? section : 'ai';
   settingsModal.hidden = false;
   settingsNavItems.find((item) => item.dataset.settingsSection === next)?.focus();
   await activateSettingsSection(next);
@@ -5197,6 +5585,8 @@ function closeSettingsModal() {
   llmApiKeyInput.value = '';
   llmClearKeyInput.checked = false;
   llmApiKeyInput.disabled = false;
+  shortcutRecording = false;
+  renderShortcutSettingsUi();
   settingsModal.hidden = true;
 }
 
@@ -5550,6 +5940,75 @@ languagePreferenceInputs.forEach((input) => {
 });
 languageSettingsClose.addEventListener('click', closeSettingsModal);
 languageSettingsRestart.addEventListener('click', restartApplicationForLanguage);
+shortcutSearchInput.addEventListener('click', () => {
+  shortcutRecording = true;
+  showShortcutSettingsStatus(tr('请按下新的快捷键，按 Esc 取消。'));
+  renderShortcutSettingsUi();
+  shortcutSearchInput.focus();
+});
+shortcutSearchReset.addEventListener('click', () => {
+  shortcutRecording = false;
+  renderShortcutSettingsUi();
+  void saveSearchShortcut(shortcutDefaults.search || 'Mod+Shift+F');
+});
+shortcutSettingsClose.addEventListener('click', closeSettingsModal);
+workspaceSearchInput.addEventListener('input', handleWorkspaceSearchInput);
+workspaceSearchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (workspaceSearchTimer) {
+      clearTimeout(workspaceSearchTimer);
+      workspaceSearchTimer = null;
+    }
+    const query = workspaceSearchInput.value.trim();
+    if (query) void runWorkspaceSearch(query);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    clearWorkspaceSearch();
+  }
+});
+workspaceSearchClear.addEventListener('click', () => {
+  clearWorkspaceSearch();
+  workspaceSearchInput.focus();
+});
+
+// 设置页录制快捷键时优先拦截键盘事件，避免触发弹窗关闭或输入快捷键本身。
+document.addEventListener('keydown', (event) => {
+  if (!shortcutRecording) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    shortcutRecording = false;
+    renderShortcutSettingsUi();
+    showShortcutSettingsStatus(tr('已取消快捷键修改。'));
+    return;
+  }
+  if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const accelerator = acceleratorFromKeyboardEvent(event);
+  if (!accelerator) {
+    showShortcutSettingsStatus(tr('请使用 Command/Ctrl 或 Alt 搭配字母、数字或功能键。'), true);
+    return;
+  }
+  shortcutRecording = false;
+  renderShortcutSettingsUi();
+  void saveSearchShortcut(accelerator);
+}, true);
+
+// 全局监听搜索快捷键：仅在项目空间内生效，设置弹窗打开时跳过。
+document.addEventListener('keydown', (event) => {
+  if (shortcutRecording || !settingsModal.hidden || event.defaultPrevented || event.isComposing) return;
+  if (spaceView.hidden) return;
+  if (!matchesShortcut(event, shortcutSettings.search)) return;
+  event.preventDefault();
+  focusWorkspaceSearch();
+});
 // 打开弹窗时重置搜索或 Hook 选择，并聚焦主要操作区域。
 window.addEventListener('hashchange', () => {
   if (window.location.hash === '#all-spaces') {
@@ -5633,22 +6092,27 @@ changeFilterTabs.forEach((button) => {
       tab.classList.toggle('active', active);
       tab.setAttribute('aria-selected', String(active));
     });
-    renderChangeRecords();
+    resetChangeRecordPage();
   });
 });
 
 changeRepoSelect.addEventListener('change', () => {
   changeRepoFilter = changeRepoSelect.value;
-  renderChangeRecords();
+  resetChangeRecordPage();
 });
 
 changeStatusSelect.addEventListener('change', () => {
   changeStatusFilter = changeStatusSelect.value;
-  renderChangeRecords();
+  resetChangeRecordPage();
 });
 
 changeSearchInput.addEventListener('input', () => {
   changeQuery = changeSearchInput.value;
+  resetChangeRecordPage();
+});
+
+changeLoadMoreButton.addEventListener('click', () => {
+  changeVisibleLimit += CHANGE_PAGE_SIZE;
   renderChangeRecords();
 });
 
@@ -5876,6 +6340,8 @@ if (typeof window.whyWeave.onInferenceUpdated === 'function') {
 }
 
 renderRepositories();
+renderShortcutSettingsUi();
+void loadShortcutSettings({ silent: true });
 void initializeNavigationState();
 initializeHookOnboarding();
 

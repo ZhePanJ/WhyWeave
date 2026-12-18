@@ -101,6 +101,62 @@ test('hybrid retrieval boosts changed path, honors exclusions and budgets', asyn
   store.close();
 });
 
+test('hybrid retrieval reserves project doc quota across uploaded documents', async () => {
+  const store = new EvidenceIndexStore(path.join(makeTempDir('hybrid-doc-'), 'evidence.sqlite'));
+  const chunks = [];
+  for (let index = 0; index < 12; index += 1) {
+    chunks.push({
+      id: `ev-comment-${index}`,
+      type: 'comment',
+      sourceId: `comment:${index}`,
+      title: `注释 ${index}`,
+      path: 'src/calc.js',
+      lineStart: 1,
+      lineEnd: 1,
+      content: `折扣计算注释 ${index} calculateDiscount`,
+      contentHash: `comment-${index}`,
+    });
+  }
+  chunks.push({
+    id: 'ev-doc-a',
+    type: 'project_doc',
+    sourceId: 'material:a',
+    title: 'PRD 折扣',
+    path: 'PRD.md',
+    content: '需求：calculateDiscount 折扣计算需要保留一位小数。',
+    contentHash: 'doc-a',
+    metadata: { materialId: 'a' },
+  });
+  chunks.push({
+    id: 'ev-doc-b',
+    type: 'project_doc',
+    sourceId: 'material:b',
+    title: '技术方案 折扣',
+    path: 'TECH.md',
+    content: '折扣计算由 calculateDiscount 实现。',
+    contentHash: 'doc-b',
+    metadata: { materialId: 'b' },
+  });
+  new EvidenceIndexer(store).indexEvidence(chunks);
+  const units = [{
+    repositoryLabel: 'repo',
+    path: 'src/calc.js',
+    status: 'M',
+    hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 5 }],
+    symbols: [{ name: 'calculateDiscount', kind: 'function', lineStart: 1, lineEnd: 5 }],
+    keywords: ['calculateDiscount', 'discount', 'calc'],
+    addedLineCount: 5,
+    deletedLineCount: 1,
+  }];
+  const query = buildRetrievalQuery(units, []);
+  const result = retrieveHybridEvidence(store, query, units, { maxChunks: 10 });
+  const ids = result.chunks.map((chunk) => chunk.id);
+  assert.equal(result.chunks.length, 10);
+  assert.ok(ids.includes('ev-doc-a'));
+  assert.ok(ids.includes('ev-doc-b'));
+  store.close();
+});
+
 test('evidence validator checks material, user input, comment path and commit range', async () => {
   const userData = makeTempDir('validator-data-');
   const repo = path.join(makeTempDir('validator-repo-'), 'repo');

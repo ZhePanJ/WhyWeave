@@ -2,7 +2,7 @@
 // 创建者：pj
 // 作用：编排分支范围、证据采集索引检索、校验、确认令牌、模型请求、结果存储与取消的状态机。
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { resolveBranchScope } from './git/branch-scope';
 import { buildBranchDiff } from './git/diff-builder';
@@ -21,12 +21,20 @@ import { buildRetrievalQuery } from './retrieval/query-builder';
 import { retrieveHybridEvidence } from './retrieval/hybrid';
 import { validateEvidence } from './validation/evidence-validator';
 import { buildBranchInferencePrompts, BRANCH_PROMPT_VERSION, RESULT_VALIDATOR_VERSION } from './prompt/branch-inference';
-import { validateModelResult } from './validation/result-validator';
+import { validateModelResult, type ResultValidationContext, type ResultValidationOutcome } from './validation/result-validator';
 import { scanSecrets } from './validation/secret-scan';
-import { LegacyProviderAdapter, loadLegacyProviderModule } from './provider/legacy-adapter';
+import {
+  LegacyProviderAdapter,
+  loadLegacyProviderModule,
+  type LegacyProviderConfig,
+  type ProviderRequestResult,
+} from './provider/legacy-adapter';
 import { computeCacheKey, computePreviewHash, hashDiff, hashEvidence } from './storage/cache-key';
 import { ResultStore } from './storage/result-store';
 import { PreviewCache } from './storage/preview-cache';
+
+const TRUNCATION_RETRY_MIN_TOKENS = 4096;
+const TRUNCATION_RETRY_MAX_TOKENS = 16384;
 
 export interface IntentServiceOptions {
   userDataDirectory: string;
@@ -145,7 +153,7 @@ export class IntentService {
     }
   }
 
-  // 输入带确认令牌的生成请求，重新计算预览哈希校验令牌后请求模型、校验结果并原子存储。
+  // 输入带确认令牌的生成请求，重新计算预览哈希校验令牌后请求模型、校验结果并原子存储；若输出因长度截断而无效，会临时扩大输出预算重试一次。
   async generate(request: WhyWeaveIntent.IntentGenerateRequest): Promise<{
     ok: boolean;
     state?: WhyWeaveIntent.IntentStateResponse;
@@ -177,16 +185,20 @@ export class IntentService {
       const config = await this.provider.getConfig();
       this.emitUpdate({ spaceId: request.spaceId, scope: prepared.scope, status: 'running' });
       if (controller.signal.aborted) throw abortError();
-      const response = await this.provider.request(prepared.prompts, config, controller.signal);
-      if (controller.signal.aborted) throw abortError();
       const evidenceById = new Map(prepared.evidence.map((chunk) => [chunk.id, chunk]));
-      const outcome = validateModelResult(response.content, {
+      const validationContext: ResultValidationContext = {
         evidenceById,
         repositories: prepared.scope.repositories,
         diff: prepared.diff,
         hasTruncation: prepared.stats.truncated,
         invalidEvidenceCount: prepared.invalidEvidenceCount,
-      });
+      };
+      const { response, outcome } = await this.requestWithTruncationRetry(
+        prepared.prompts,
+        config,
+        controller.signal,
+        validationContext,
+      );
       if (!outcome.ok || !outcome.result) {
         const truncated = response.finishReason === 'length';
         const message = truncated
@@ -199,6 +211,7 @@ export class IntentService {
         resultVersion: 2,
         scopeId: prepared.scope.scopeId,
         cacheKey: prepared.cacheKey,
+        historyId: createHistoryId(),
         status: 'ready',
         staleReasons: [],
         generatedAt: new Date().toISOString(),
@@ -244,6 +257,29 @@ export class IntentService {
     return { ok: true, cancelled: true };
   }
 
+  // 输入项目空间与分页参数，按生成时间倒序返回该空间的历史推断结果；每页默认 10 条、最多 50 条。
+  async listHistory(request: WhyWeaveIntent.IntentHistoryRequest): Promise<{
+    ok: boolean;
+    items?: WhyWeaveIntent.IntentResult[];
+    total?: number;
+    hasMore?: boolean;
+    message?: string;
+  }> {
+    if (!isSafeSpaceId(request.spaceId)) return { ok: false, message: '项目空间标识无效。' };
+    const offset = normalizeOffset(request.offset);
+    const limit = normalizeLimit(request.limit);
+    try {
+      const roots = await this.resolveSpaceRoots(request.spaceId);
+      if (!roots || roots.length === 0) return { ok: true, items: [], total: 0, hasMore: false };
+      const scope = await resolveBranchScope(request.spaceId, roots);
+      const all = await this.resultStore.list(scope.scopeId);
+      const items = all.slice(offset, offset + limit);
+      return { ok: true, items, total: all.length, hasMore: offset + items.length < all.length };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : '读取历史推断结果失败。' };
+    }
+  }
+
   // 输入项目空间与文件路径，上传 .md 项目资料并返回最新资料列表。
   async listMaterials(spaceId: string): Promise<{ ok: boolean; materials?: WhyWeaveIntent.ProjectMaterial[]; message?: string }> {
     if (!isSafeSpaceId(spaceId)) return { ok: false, message: '项目空间标识无效。' };
@@ -255,13 +291,38 @@ export class IntentService {
     }
   }
 
-  // 输入项目空间与所选文件路径，上传 .md 资料并返回最新列表；非 .md 或超限时返回错误。
-  async uploadMaterials(spaceId: string, filePaths: string[]): Promise<{ ok: boolean; materials?: WhyWeaveIntent.ProjectMaterial[]; message?: string }> {
+  // 输入项目空间、所选文件路径与是否确认覆盖，校验同名冲突后上传 .md 资料并返回最新列表或覆盖确认信息。
+  async uploadMaterials(
+    spaceId: string,
+    filePaths: string[],
+    options: { overwrite?: boolean } = {},
+  ): Promise<{
+    ok: boolean;
+    materials?: WhyWeaveIntent.ProjectMaterial[];
+    message?: string;
+    requiresOverwriteConfirmation?: boolean;
+    conflicts?: string[];
+    filePaths?: string[];
+  }> {
     if (!isSafeSpaceId(spaceId)) return { ok: false, message: '项目空间标识无效。' };
     if (!Array.isArray(filePaths) || filePaths.length === 0) return { ok: false, message: '未选择要上传的 .md 文件。' };
     try {
       const store = new MaterialsStore(this.userDataDirectory, spaceId);
-      const materials = await store.uploadFiles(filePaths.filter((item): item is string => typeof item === 'string'));
+      const normalizedPaths = filePaths.filter((item): item is string => typeof item === 'string');
+      const existingNames = new Set((await store.list()).map((item) => item.name));
+      const conflicts = Array.from(new Set(
+        normalizedPaths.map((filePath) => path.basename(filePath)).filter((name) => existingNames.has(name)),
+      ));
+      if (conflicts.length > 0 && !options.overwrite) {
+        return {
+          ok: false,
+          requiresOverwriteConfirmation: true,
+          conflicts,
+          filePaths: normalizedPaths,
+          message: '会覆盖原有同名文件',
+        };
+      }
+      const materials = await store.uploadFiles(normalizedPaths);
       return { ok: true, materials };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : '上传项目资料失败。' };
@@ -288,10 +349,30 @@ export class IntentService {
     this.indexStores.clear();
   }
 
+  // 输入提示词、模型配置、取消信号与校验上下文，调用模型并校验结果；若因输出长度截断导致无效，临时提高 maxTokens 重试一次。
+  private async requestWithTruncationRetry(
+    prompts: { system: string; user: string },
+    config: LegacyProviderConfig,
+    signal: AbortSignal,
+    validationContext: ResultValidationContext,
+  ): Promise<{ response: ProviderRequestResult; outcome: ResultValidationOutcome }> {
+    let response = await this.provider.request(prompts, config, signal);
+    if (signal.aborted) throw abortError();
+    let outcome = validateModelResult(response.content, validationContext);
+    if (outcome.ok && outcome.result) return { response, outcome };
+    if (response.finishReason !== 'length') return { response, outcome };
+    const retryMaxTokens = computeTruncationRetryMaxTokens(config.maxTokens);
+    if (retryMaxTokens === null) return { response, outcome };
+    response = await this.provider.request(prompts, { ...config, maxTokens: retryMaxTokens }, signal);
+    if (signal.aborted) throw abortError();
+    outcome = validateModelResult(response.content, validationContext);
+    return { response, outcome };
+  }
+
   // 输入请求，构建完整预览所需的分支、Diff、证据、索引、检索、校验与提示词载荷。
   private async prepareFull(request: WhyWeaveIntent.IntentPreviewRequest): Promise<PreparedFull> {
     const base = await this.prepareBase(request, true);
-    const { scope, diff, units, allChunks, materials, eventsById } = base;
+    const { scope, diff, units, allChunks, materials, eventsById, selectedMaterialIds } = base;
     const store = this.getIndexStore(request.spaceId);
     new EvidenceIndexer(store).indexEvidence(allChunks);
     const query = buildRetrievalQuery(units, allChunks);
@@ -316,6 +397,7 @@ export class IntentService {
       model: base.model,
       excludedUserInputIds: request.excludedUserInputIds || [],
       excludedRecordIds: request.excludedRecordIds || [],
+      selectedMaterialIds,
     });
     const previewHash = computePreviewHash(cacheKey, prompts.user, request.excludedUserInputIds || [], request.excludedRecordIds || []);
     const stats = buildStats(base, retrieval.totalCharacters, retrieval.omitted + validation.invalid.length, diff.truncatedFiles.length > 0 || retrieval.truncated);
@@ -369,6 +451,7 @@ export class IntentService {
     materials: MaterialsStore;
     eventsById: Map<string, Awaited<ReturnType<typeof readCaptureEvents>>[number]>;
     statsInput: { documents: number; discardedEvents: number; unassociatedEvents: number };
+    selectedMaterialIds: string[];
     providerName: string;
     model: string;
     cacheKey: string;
@@ -395,7 +478,7 @@ export class IntentService {
     scope.worktreeFingerprint = diff.worktreeFingerprint;
     const units = await extractChangeUnits(diff, this.symbolLookup);
     const materials = new MaterialsStore(this.userDataDirectory, request.spaceId);
-    const materialEvidence = await collectMaterialEvidence(materials);
+    const materialEvidence = await collectMaterialEvidence(materials, request.selectedMaterialIds);
     const events = await readCaptureEvents(path.join(this.captureV1Directory, 'events'));
     const association = await associateEvents(events, scope);
     const eventsById = new Map(association.associated.map((item) => [item.event.eventId, item.event]));
@@ -425,6 +508,7 @@ export class IntentService {
       model,
       excludedUserInputIds: request.excludedUserInputIds || [],
       excludedRecordIds: request.excludedRecordIds || [],
+      selectedMaterialIds: materialEvidence.materialIds,
     });
     return {
       scope,
@@ -438,6 +522,7 @@ export class IntentService {
         discardedEvents: association.discarded,
         unassociatedEvents: association.unassociated,
       },
+      selectedMaterialIds: materialEvidence.materialIds,
       providerName,
       model,
       cacheKey,
@@ -552,4 +637,33 @@ function abortError(): Error {
 // 输入未知错误，判断是否由 AbortSignal 取消引起。
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'Abort');
+}
+
+// 输入当前 maxTokens 配置，返回截断重试时临时提高后的输出 token 上限；已无处提升时返回 null。
+function computeTruncationRetryMaxTokens(current: number | undefined): number | null {
+  const safeCurrent = typeof current === 'number' && Number.isFinite(current) && current > 0
+    ? Math.round(current)
+    : 0;
+  const boosted = Math.min(
+    TRUNCATION_RETRY_MAX_TOKENS,
+    Math.max(safeCurrent * 2, TRUNCATION_RETRY_MIN_TOKENS),
+  );
+  return boosted > safeCurrent ? boosted : null;
+}
+
+// 生成唯一的十六进制历史推断标识：时间戳前缀便于同毫秒排序，随机后缀避免重复。
+function createHistoryId(): string {
+  return `${Date.now().toString(16).padStart(12, '0')}${randomBytes(6).toString('hex')}`;
+}
+
+// 输入未知分页偏移量，返回非负整数偏移，最大限制为一百万。
+function normalizeOffset(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.floor(value), 1_000_000);
+}
+
+// 输入未知分页大小，返回 1 到 50 之间的整数，非法或未提供时默认 10。
+function normalizeLimit(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 10;
+  return Math.min(Math.max(Math.floor(value), 1), 50);
 }

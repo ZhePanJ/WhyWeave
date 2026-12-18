@@ -153,6 +153,7 @@ declare namespace WhyWeaveIntent {
     resultVersion: 2;
     scopeId: string;
     cacheKey: string;
+    historyId?: string;
     status: 'ready' | 'stale';
     staleReasons: string[];
     generatedAt: string;
@@ -182,15 +183,23 @@ declare namespace WhyWeaveIntent {
     confirmationToken: string;
     excludedUserInputIds?: string[];
     excludedRecordIds?: string[];
+    selectedMaterialIds?: string[];
   }
 
   interface IntentCancelRequest {
     spaceId: string;
   }
 
+  interface IntentHistoryRequest {
+    spaceId: string;
+    offset?: number;
+    limit?: number;
+  }
+
   interface IntentPreviewRequest extends ScopeRequest {
     excludedUserInputIds?: string[];
     excludedRecordIds?: string[];
+    selectedMaterialIds?: string[];
   }
 
   interface ProjectMaterial {
@@ -204,6 +213,7 @@ declare namespace WhyWeaveIntent {
   interface MaterialUploadRequest {
     spaceId: string;
     filePaths?: string[];
+    overwrite?: boolean;
   }
 
   interface MaterialDeleteRequest {
