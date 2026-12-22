@@ -5,6 +5,10 @@
 const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const execFileAsync = promisify(execFile);
 
 const sessions = new Map();
 const trackedSenders = new WeakSet();
@@ -306,7 +310,83 @@ async function createTerminalSession(sender, payload, dependencies) {
   };
 }
 
-// 注册终端相关 IPC：创建会话、写入输入、调整尺寸和释放会话。
+// 解析 ps 的 pid/ppid/stat 输出，判断指定根进程下是否存在非僵尸后代进程。
+// 输入：output 为 ps 输出文本，rootPid 根进程号；输出：布尔值表示是否有存活子进程。
+function hasLiveDescendantProcess(output, rootPid) {
+  const childrenByParent = new Map();
+  for (const line of String(output || '').split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+    if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+    childrenByParent.get(ppid).push({ pid, stat: match[3] });
+  }
+  const queue = [...(childrenByParent.get(rootPid) || [])];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (visited.has(current.pid)) continue;
+    visited.add(current.pid);
+    if (!current.stat.startsWith('Z')) return true;
+    queue.push(...(childrenByParent.get(current.pid) || []));
+  }
+  return false;
+}
+
+// 检测终端会话的 shell 是否仍有运行中的子进程；不支持或检测失败时按运行中处理以提示用户。
+// 输入：session 终端会话对象与 platform 平台标识；输出：{ running, supported }。
+async function detectSessionRunningProcess(session, platform = process.platform) {
+  if (platform !== 'darwin' && platform !== 'linux') {
+    return { running: true, supported: false };
+  }
+  const rootPid = Number(session?.pty?.pid);
+  if (!Number.isInteger(rootPid) || rootPid <= 0) {
+    return { running: false, supported: true };
+  }
+  try {
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid=,stat='], {
+      timeout: 2000,
+    });
+    return { running: hasLiveDescendantProcess(stdout, rootPid), supported: true };
+  } catch {
+    return { running: true, supported: false };
+  }
+}
+
+// 判断终端会话所属渲染进程是否仍存活，避免已销毁窗口的残留会话触发关闭确认。
+// 输入：session 终端会话对象；输出：布尔值。
+function isSessionSenderAlive(session) {
+  const sender = session?.sender;
+  if (!sender) return false;
+  return typeof sender.isDestroyed !== 'function' || !sender.isDestroyed();
+}
+
+// 判断当前是否存在指定渲染进程创建的存活终端会话，供窗口关闭前快速判断是否需要检测。
+// 输入：sender 可选的 webContents；输出：布尔值。
+function hasTerminalSessions(sender = null) {
+  for (const session of sessions.values()) {
+    if (!isSessionSenderAlive(session)) continue;
+    if (!sender || session.sender === sender) return true;
+  }
+  return false;
+}
+
+// 检查指定范围（默认全部存活会话）终端会话中是否至少有一个正在运行的子进程，供关闭或退出确认使用。
+// 输入：sender 可选的 webContents；输出：Promise<boolean>。
+async function hasRunningTerminalProcesses(sender = null) {
+  const candidates = [...sessions.values()].filter(
+    (session) => isSessionSenderAlive(session) && (!sender || session.sender === sender),
+  );
+  if (candidates.length === 0) return false;
+  const results = await Promise.all(
+    candidates.map((session) => detectSessionRunningProcess(session)),
+  );
+  return results.some((result) => result.running);
+}
+
+// 注册终端相关 IPC：创建会话、检测运行状态、写入输入、调整尺寸和释放会话。
 // 输入：ipcMain 与项目空间读取依赖；输出：无。
 function registerTerminalIpc(dependencies) {
   const { ipcMain } = dependencies;
@@ -314,6 +394,13 @@ function registerTerminalIpc(dependencies) {
   ipcMain.handle('terminal:create', (event, payload) => (
     createTerminalSession(event.sender, payload, dependencies)
   ));
+
+  ipcMain.handle('terminal:is-running', async (event, payload) => {
+    const session = getOwnedSession(event.sender, payload?.id);
+    if (!session) return { ok: true, running: false, supported: true };
+    const result = await detectSessionRunningProcess(session);
+    return { ok: true, ...result };
+  });
 
   ipcMain.on('terminal:write', (event, payload) => {
     const session = getOwnedSession(event.sender, payload?.id);
@@ -355,4 +442,7 @@ module.exports = {
   resolveTerminalShell,
   resolveTerminalWorkingDirectory,
   normalizeTerminalQuickCommand,
+  hasLiveDescendantProcess,
+  hasTerminalSessions,
+  hasRunningTerminalProcesses,
 };

@@ -1132,6 +1132,11 @@
     "Shell 脚本不能超过 20000 个字符。": "The shell script cannot exceed 20000 characters.",
     "Shell 脚本不能包含空字符。": "The shell script cannot contain NUL characters.",
     "Shell 脚本无效。": "Invalid shell script.",
+    "向右分屏": "Split Right",
+    "取消分屏": "Cancel Split",
+    "代码阅读器分屏": "Code Reader Split Pane",
+    "分屏已打开的文件": "Files open in the split pane",
+    "从左侧选择一个文件或标签页在此分屏阅读。": "Select a file or tab from the left to read it in this split pane.",
   };
 
   const SKIP_SELECTOR = [

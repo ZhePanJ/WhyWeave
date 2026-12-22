@@ -77,6 +77,11 @@ const inferenceConfirmWarnings = document.getElementById('inference-confirm-warn
 const inferenceConfirmBackdrop = document.getElementById('inference-confirm-backdrop');
 const inferenceConfirmCancel = document.getElementById('inference-confirm-cancel');
 const inferenceConfirmSubmit = document.getElementById('inference-confirm-submit');
+const terminalCloseConfirm = document.getElementById('terminal-close-confirm');
+const terminalCloseConfirmCopy = document.getElementById('terminal-close-confirm-copy');
+const terminalCloseConfirmBackdrop = document.getElementById('terminal-close-confirm-backdrop');
+const terminalCloseConfirmCancel = document.getElementById('terminal-close-confirm-cancel');
+const terminalCloseConfirmSubmit = document.getElementById('terminal-close-confirm-submit');
 const changeDetailRelatedCard = document.getElementById('change-detail-related-card');
 const changeDetailRelatedCount = document.getElementById('change-detail-related-count');
 const changeDetailRelated = document.getElementById('change-detail-related');
@@ -129,13 +134,27 @@ const readerRevealButton = document.getElementById('reader-reveal');
 const readerTabs = document.getElementById('reader-tabs');
 const readerTabMenu = document.getElementById('reader-tab-menu');
 const readerTreeMenu = document.getElementById('reader-tree-menu');
+const readerPanesContainer = document.getElementById('reader-panes');
+const readerPanePrimary = document.getElementById('reader-pane-primary');
 const readerEmpty = document.getElementById('reader-empty');
 const readerEditorHost = document.getElementById('reader-editor-host');
 const readerMarkdownMode = document.getElementById('reader-markdown-mode');
-const readerMarkdownModeButtons = [...document.querySelectorAll('[data-reader-mode]')];
 const readerMarkdownPreview = document.getElementById('reader-markdown-preview');
 const readerStatusPath = document.getElementById('reader-status-path');
 const readerStatusMeta = document.getElementById('reader-status-meta');
+const readerPaneViews = {
+  primary: {
+    root: readerPanePrimary,
+    tabs: readerTabs,
+    modeToggle: readerMarkdownMode,
+    editorHost: readerEditorHost,
+    preview: readerMarkdownPreview,
+    empty: readerEmpty,
+    statusPath: readerStatusPath,
+    statusMeta: readerStatusMeta,
+    modeButtons: [...readerMarkdownMode.querySelectorAll('[data-reader-mode]')],
+  },
+};
 const readerIndexStatus = document.getElementById('reader-index-status');
 const readerIndexActions = document.getElementById('reader-index-actions');
 const readerIndexCancel = document.getElementById('reader-index-cancel');
@@ -209,8 +228,10 @@ const workspaceTerminalToggle = document.getElementById('workspace-terminal-togg
 const workspaceTerminal = document.getElementById('workspace-terminal');
 const workspaceTerminalResizer = document.getElementById('workspace-terminal-resizer');
 const workspaceTerminalTabs = document.getElementById('workspace-terminal-tabs');
+const workspaceTerminalPaneTabs = document.getElementById('workspace-terminal-pane-tabs');
 const workspaceTerminalNew = document.getElementById('workspace-terminal-new');
 const workspaceTerminalMenu = document.getElementById('workspace-terminal-menu');
+const workspaceTerminalTabMenu = document.getElementById('workspace-terminal-tab-menu');
 const workspaceTerminalMeta = document.getElementById('workspace-terminal-meta');
 const workspaceTerminalShell = document.getElementById('workspace-terminal-shell');
 const workspaceTerminalCwd = document.getElementById('workspace-terminal-cwd');
@@ -274,10 +295,13 @@ let hasEnteredSpaceInWindow = false;
 if (openWelcomeOnStartup) {
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
 }
-let monacoEditor = null;
+let readerPaneEditors = { primary: null };
 let monacoLoadPromise = null;
 let terminalSessions = [];
 let activeTerminalId = null;
+let terminalSplitEnabled = false;
+let terminalActivePaneIndex = 0;
+let terminalPaneSessionIds = [];
 let terminalHeight = 280;
 let terminalFitFrame = null;
 let terminalDragState = null;
@@ -287,8 +311,20 @@ let terminalLauncherEntries = { global: [], space: [] };
 let terminalLauncherBusy = false;
 let readerRequestToken = 0;
 let openReaderTabs = [];
+let readerPaneIds = ['primary'];
+let readerPaneCounter = 1;
+let readerTabCounter = 0;
+let readerPaneTabKeys = { primary: null };
+let readerActivePane = 'primary';
+let readerSplitEnabled = false;
 let activeReaderTabKey = null;
 let readerTabMenuKey = null;
+let readerTabMenuPane = null;
+let terminalTabMenuSessionId = null;
+let terminalCloseConfirmResolver = null;
+let terminalCloseConfirmTrigger = null;
+let terminalCloseConfirmSessionId = null;
+const closingTerminalSessionIds = new Set();
 let readerTreeMenuTarget = null;
 let readerTreeStatusTimer = null;
 let readerIndexStatusToken = 0;
@@ -2489,7 +2525,11 @@ function setWorkspaceView(view) {
     if (isActive) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  if (showReader && monacoEditor) monacoEditor.layout();
+  if (showReader) {
+    for (const editor of Object.values(readerPaneEditors)) {
+      if (editor) editor.layout();
+    }
+  }
   if (showSearch) workspaceSearchInput.focus({ preventScroll: true });
   if (showChangeList) {
     if (activeSpace && window.WhyWeaveBranchIntent?.mount) {
@@ -2821,10 +2861,15 @@ function loadMonaco() {
   return monacoLoadPromise;
 }
 
-async function ensureReaderEditor() {
-  if (monacoEditor) return monacoEditor;
+// 按需为指定阅读器窗格创建 Monaco 只读编辑器并监听滚动，同一窗格只创建一次。
+// 输入：pane 窗格标识；输出：该窗格的 Monaco 编辑器实例或 null。
+async function ensureReaderPaneEditor(pane) {
+  if (readerPaneEditors[pane]) return readerPaneEditors[pane];
   const monaco = await loadMonaco();
-  monacoEditor = monaco.editor.create(readerEditorHost, {
+  if (readerPaneEditors[pane]) return readerPaneEditors[pane];
+  const view = readerPaneViews[pane];
+  if (!view) return null;
+  const editor = monaco.editor.create(view.editorHost, {
     value: '',
     language: 'plaintext',
     theme: getMonacoTheme(),
@@ -2840,13 +2885,20 @@ async function ensureReaderEditor() {
     contextmenu: false,
     padding: { top: 12, bottom: 12 },
   });
-  if (typeof monacoEditor.onDidScrollChange === 'function') {
-    monacoEditor.onDidScrollChange(() => {
-      storeActiveReaderScroll();
+  readerPaneEditors[pane] = editor;
+  if (typeof editor.onDidScrollChange === 'function') {
+    editor.onDidScrollChange(() => {
+      storeReaderPaneScroll(pane);
       scheduleNavigationStateSave();
     });
   }
-  return monacoEditor;
+  return editor;
+}
+
+// 获取当前焦点窗格的 Monaco 编辑器，未创建时返回 null。
+// 输入：无；输出：Monaco 编辑器实例或 null。
+function getActiveReaderEditor() {
+  return readerPaneEditors[readerActivePane] || null;
 }
 
 function getProjectDiffStatusLabel(status) {
@@ -3339,8 +3391,23 @@ function getReaderReferenceMethodLabel(method) {
   return tr(READER_REFERENCE_METHOD_LABELS[method] || method);
 }
 
+// 获取指定窗格当前激活的阅读器标签，无激活标签时返回 null。
+// 输入：pane 窗格标识；输出：标签对象或 null。
+function getReaderPaneActiveTab(pane = readerActivePane) {
+  const key = readerPaneTabKeys[pane];
+  return openReaderTabs.find((tab) => tab.key === key) || null;
+}
+
+// 获取当前焦点窗格激活的标签，无激活标签时返回 null。
+// 输入：无；输出：标签对象或 null。
 function getActiveReaderTab() {
-  return openReaderTabs.find((tab) => tab.key === activeReaderTabKey) || null;
+  return getReaderPaneActiveTab(readerActivePane);
+}
+
+// 将当前焦点窗格的激活标签键同步到兼容变量，供索引与导航逻辑读取。
+// 输入：无；输出：无。
+function syncActiveReaderTabKey() {
+  activeReaderTabKey = readerPaneTabKeys[readerActivePane] || null;
 }
 
 // 把索引状态映射为面板徽标与提示文案。
@@ -3764,11 +3831,13 @@ function hideReaderSymbolMenu() {
 }
 
 // 将编辑器中右键位置映射到包含该位置的最内层声明符号。
+// 输入：event 右键事件；输出：声明对象或 null。
 function findReaderDeclarationAtEditorEvent(event) {
-  if (!monacoEditor || typeof monacoEditor.getTargetAtClientPoint !== 'function') return null;
+  const editor = getActiveReaderEditor();
+  if (!editor || typeof editor.getTargetAtClientPoint !== 'function') return null;
   let position = null;
   try {
-    const target = monacoEditor.getTargetAtClientPoint(event.clientX, event.clientY);
+    const target = editor.getTargetAtClientPoint(event.clientX, event.clientY);
     position = target?.position || null;
   } catch {
     position = null;
@@ -3778,24 +3847,26 @@ function findReaderDeclarationAtEditorEvent(event) {
 }
 
 // 在当前 Monaco 模型中定位到声明的行列并居中显示。
+// 输入：location { startRow, startColumn }；输出：无。
 function revealReaderPosition(location) {
   const tab = getActiveReaderTab();
   if (!location || !tab) return;
   if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
     storeActiveReaderScroll();
     tab.mode = 'source';
-    applyActiveReaderMode();
+    applyReaderPaneState(readerActivePane);
     scheduleNavigationStateSave();
   }
-  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  const editor = getActiveReaderEditor();
+  if (!editor || editor.getModel() !== tab.model) return;
   const row = Number(location.startRow) || 0;
   const col = Number(location.startColumn) || 0;
   const lineNumber = Math.min(Math.max(1, row + 1), tab.model.getLineCount());
   const maxColumn = tab.model.getLineMaxColumn(lineNumber);
   const column = Math.min(Math.max(1, col + 1), maxColumn);
-  monacoEditor.setPosition({ lineNumber, column });
-  monacoEditor.revealLineInCenter(lineNumber);
-  monacoEditor.focus();
+  editor.setPosition({ lineNumber, column });
+  editor.revealLineInCenter(lineNumber);
+  editor.focus();
 }
 
 function formatReaderReferenceMeta(item) {
@@ -4024,61 +4095,293 @@ function getReaderTabKey(repositoryIndex, relativePath) {
   return `${repositoryIndex}:${relativePath}`;
 }
 
-// 重建标签栏：每个标签带文件名与关闭按钮，激活态与当前编辑器模型对应。
-function renderReaderTabs() {
-  const tabs = openReaderTabs.map((tab) => {
-    const tabElement = document.createElement('div');
-    tabElement.className = 'reader-tab';
-    tabElement.classList.toggle('active', tab.key === activeReaderTabKey);
+// 返回标签对应的文件键，用于文件树高亮与定位；标签键在分屏复制时保持唯一。
+// 输入：tab 阅读器标签；输出：文件键字符串。
+function getReaderTabFileKey(tab) {
+  return tab?.fileKey || tab?.key || '';
+}
 
-    const label = document.createElement('button');
-    label.type = 'button';
-    label.className = 'reader-tab-label';
-    label.textContent = tab.entry.name;
-    label.title = tab.entry.path;
-    label.setAttribute('role', 'tab');
-    label.setAttribute('aria-selected', String(tab.key === activeReaderTabKey));
-    label.addEventListener('click', () => activateReaderTab(tab.key));
+// 为同一文件分配唯一标签键；首次打开使用文件键，分屏复制时追加递增后缀。
+// 输入：fileKey 标签对应的文件键；输出：当前打开标签中唯一的标签键。
+function allocateReaderTabKey(fileKey) {
+  if (!openReaderTabs.some((tab) => tab.key === fileKey)) return fileKey;
+  let candidate = '';
+  do {
+    readerTabCounter += 1;
+    candidate = `${fileKey}#${readerTabCounter}`;
+  } while (openReaderTabs.some((tab) => tab.key === candidate));
+  return candidate;
+}
 
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'reader-tab-close';
-    close.textContent = '×';
-    close.setAttribute('aria-label', `关闭 ${tab.entry.name}`);
-    close.addEventListener('click', (event) => {
-      event.stopPropagation();
-      closeReaderTab(tab.key);
-    });
+// 返回标签所属阅读器窗格，缺失或非法时回退到最左侧窗格。
+// 输入：tab 阅读器标签；输出：存在的窗格标识。
+function getReaderTabPane(tab) {
+  if (tab && readerPaneIds.includes(tab.pane)) return tab.pane;
+  return readerPaneIds[0] || 'primary';
+}
 
-    tabElement.append(label, close);
-    tabElement.addEventListener('contextmenu', (event) => openReaderTabMenu(event, tab.key));
-    return tabElement;
+// 分配新的阅读器窗格标识，避免与当前存在的窗格重复。
+// 输入：无；输出：新的窗格标识字符串。
+function allocateReaderPaneId() {
+  let candidate = '';
+  do {
+    readerPaneCounter += 1;
+    candidate = `pane-${readerPaneCounter}`;
+  } while (readerPaneViews[candidate]);
+  return candidate;
+}
+
+// 为阅读器窗格绑定焦点、模式切换、标签滚动与 Markdown 预览事件。
+// 输入：paneId 窗格标识，view 窗格视图对象；输出：无。
+function bindReaderPaneView(paneId, view) {
+  view.root.addEventListener('pointerdown', () => focusReaderPane(paneId));
+  view.root.addEventListener('focusin', () => focusReaderPane(paneId));
+  view.root.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return;
+    const modeButton = event.target.closest('[data-reader-mode]');
+    if (modeButton && view.modeToggle.contains(modeButton)) {
+      setReaderTabMode(modeButton.dataset.readerMode, paneId);
+    }
   });
-  readerTabs.replaceChildren(...tabs);
-  readerTabs.querySelector('.reader-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  view.tabs.addEventListener('scroll', hideReaderTabMenu);
+  view.preview.addEventListener('scroll', () => {
+    storeReaderPaneScroll(paneId);
+    scheduleNavigationStateSave();
+  });
+  view.preview.addEventListener('click', (event) => {
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!link) return;
+    event.preventDefault();
+    const href = link.getAttribute('href') || '';
+    if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+      void window.whyWeave?.openExternal?.(href);
+    }
+  });
+}
+
+// 动态创建一个阅读器窗格 DOM 视图并登记到窗格映射中。
+// 输入：paneId 窗格标识；输出：包含窗格各子元素的视图对象。
+function createReaderPaneView(paneId) {
+  if (readerPaneViews[paneId]) return readerPaneViews[paneId];
+  const root = document.createElement('section');
+  root.className = 'reader-editor';
+  root.id = paneId === 'primary' ? 'reader-pane-primary' : `reader-pane-${paneId}`;
+  root.dataset.readerPane = paneId;
+  root.setAttribute('aria-label', tr('代码阅读器'));
+  root.hidden = true;
+
+  const filebar = document.createElement('div');
+  filebar.className = 'reader-filebar';
+  const tabs = document.createElement('div');
+  tabs.className = 'reader-tabs';
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', tr('已打开的文件'));
+  const tools = document.createElement('div');
+  tools.className = 'reader-filebar-tools';
+  const modeToggle = document.createElement('div');
+  modeToggle.className = 'reader-mode-toggle';
+  modeToggle.setAttribute('role', 'tablist');
+  modeToggle.setAttribute('aria-label', tr('Markdown 视图'));
+  modeToggle.hidden = true;
+  const previewButton = document.createElement('button');
+  previewButton.type = 'button';
+  previewButton.className = 'reader-mode-button active';
+  previewButton.dataset.readerMode = 'preview';
+  previewButton.setAttribute('role', 'tab');
+  previewButton.setAttribute('aria-selected', 'true');
+  previewButton.textContent = tr('预览');
+  const sourceButton = document.createElement('button');
+  sourceButton.type = 'button';
+  sourceButton.className = 'reader-mode-button';
+  sourceButton.dataset.readerMode = 'source';
+  sourceButton.setAttribute('role', 'tab');
+  sourceButton.setAttribute('aria-selected', 'false');
+  sourceButton.textContent = tr('源码');
+  modeToggle.append(previewButton, sourceButton);
+  const readonlyBadge = document.createElement('span');
+  readonlyBadge.className = 'reader-readonly-badge';
+  readonlyBadge.textContent = tr('只读');
+  tools.append(modeToggle, readonlyBadge);
+  filebar.append(tabs, tools);
+
+  const editorHost = document.createElement('div');
+  editorHost.className = 'reader-editor-host';
+  const preview = document.createElement('div');
+  preview.className = 'reader-markdown-preview';
+  preview.setAttribute('aria-label', tr('Markdown 预览'));
+  preview.hidden = true;
+  const empty = document.createElement('p');
+  empty.className = 'reader-empty';
+  empty.textContent = tr('从左侧选择一个文件开始阅读。');
+  const statusbar = document.createElement('footer');
+  statusbar.className = 'reader-statusbar';
+  const statusPath = document.createElement('span');
+  const statusMeta = document.createElement('span');
+  statusbar.append(statusPath, statusMeta);
+  root.append(filebar, editorHost, preview, empty, statusbar);
+  readerPanesContainer.append(root);
+
+  const view = {
+    root,
+    tabs,
+    modeToggle,
+    editorHost,
+    preview,
+    empty,
+    statusPath,
+    statusMeta,
+    modeButtons: [previewButton, sourceButton],
+  };
+  readerPaneViews[paneId] = view;
+  readerPaneTabKeys[paneId] = null;
+  readerPaneEditors[paneId] = null;
+  bindReaderPaneView(paneId, view);
+  return view;
+}
+
+// 移除指定阅读器窗格，释放其 Monaco 编辑器与 DOM，但保留标签模型供调用方迁移或销毁。
+// 输入：paneId 窗格标识；输出：无。
+function removeReaderPane(paneId) {
+  const view = readerPaneViews[paneId];
+  if (!view) return;
+  const editor = readerPaneEditors[paneId];
+  if (editor) {
+    try {
+      editor.dispose();
+    } catch {
+      // 编辑器已释放时忽略重复释放错误。
+    }
+  }
+  view.root.remove();
+  delete readerPaneViews[paneId];
+  delete readerPaneEditors[paneId];
+  delete readerPaneTabKeys[paneId];
+  const index = readerPaneIds.indexOf(paneId);
+  if (index !== -1) readerPaneIds.splice(index, 1);
+  if (readerTabMenuPane === paneId) readerTabMenuPane = null;
+  if (readerActivePane === paneId) {
+    readerActivePane = readerPaneIds[Math.min(index, readerPaneIds.length - 1)]
+      || readerPaneIds[0]
+      || 'primary';
+  }
+}
+
+// 移除位于非空窗格左侧的空窗格，使关闭最左侧分屏后由右侧内容窗格直接顶上。
+// 输入：无；输出：无。
+function pruneLeadingEmptyReaderPanes() {
+  while (readerPaneIds.length > 1) {
+    const firstPane = readerPaneIds[0];
+    if (openReaderTabs.some((tab) => getReaderTabPane(tab) === firstPane)) return;
+    const hasContentPane = readerPaneIds
+      .slice(1)
+      .some((pane) => openReaderTabs.some((tab) => getReaderTabPane(tab) === pane));
+    if (!hasContentPane) return;
+    removeReaderPane(firstPane);
+  }
+}
+
+// 校正阅读器窗格、标签归属与激活键，保证数组顺序、焦点窗格与分屏标志一致。
+// 输入：无；输出：无。
+function normalizeReaderPanes() {
+  readerPaneIds = readerPaneIds.filter((pane) => readerPaneViews[pane]);
+  if (readerPaneIds.length === 0) {
+    if (!readerPaneViews.primary) createReaderPaneView('primary');
+    readerPaneIds = ['primary'];
+  }
+  for (const pane of Object.keys(readerPaneViews)) {
+    if (!readerPaneIds.includes(pane)) removeReaderPane(pane);
+  }
+  for (const tab of openReaderTabs) {
+    if (!readerPaneIds.includes(tab.pane)) tab.pane = readerPaneIds[0];
+  }
+  pruneLeadingEmptyReaderPanes();
+  for (const pane of readerPaneIds) {
+    const key = readerPaneTabKeys[pane];
+    const current = openReaderTabs.find(
+      (tab) => tab.key === key && getReaderTabPane(tab) === pane,
+    );
+    if (!current) {
+      const fallback = openReaderTabs.find((tab) => getReaderTabPane(tab) === pane);
+      readerPaneTabKeys[pane] = fallback ? fallback.key : null;
+    }
+  }
+  readerSplitEnabled = readerPaneIds.length > 1;
+  if (!readerPaneIds.includes(readerActivePane)) readerActivePane = readerPaneIds[0];
+}
+
+// 按窗格顺序同步阅读器多窗格布局、标签栏、内容状态与焦点样式。
+// 输入：无；输出：无。
+function syncReaderPaneUi() {
+  normalizeReaderPanes();
+  for (const paneId of readerPaneIds) {
+    const view = readerPaneViews[paneId];
+    if (!view) continue;
+    const index = readerPaneIds.indexOf(paneId);
+    view.root.hidden = false;
+    view.root.classList.toggle('is-first-pane', index === 0);
+    view.root.dataset.paneIndex = String(index);
+    view.root.style.order = String(index + 1);
+  }
+  renderReaderTabs();
+  for (const paneId of readerPaneIds) applyReaderPaneState(paneId);
+  syncReaderPaneFocusClasses();
+  syncActiveReaderTabKey();
+}
+
+// 重建指定窗格的标签栏：仅显示属于该窗格的标签，并高亮该窗格当前激活标签。
+// 输入：pane 窗格标识；输出：无。
+function renderReaderPaneTabs(pane) {
+  const view = readerPaneViews[pane];
+  if (!view) return;
+  const activeKey = readerPaneTabKeys[pane];
+  const tabs = openReaderTabs
+    .filter((tab) => getReaderTabPane(tab) === pane)
+    .map((tab) => {
+      const tabElement = document.createElement('div');
+      tabElement.className = 'reader-tab';
+      tabElement.classList.toggle('active', tab.key === activeKey);
+
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'reader-tab-label';
+      label.textContent = tab.entry.name;
+      label.title = tab.entry.path;
+      label.setAttribute('role', 'tab');
+      label.setAttribute('aria-selected', String(tab.key === activeKey));
+      label.addEventListener('click', () => activateReaderTab(tab.key));
+
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'reader-tab-close';
+      close.textContent = '×';
+      close.setAttribute('aria-label', `关闭 ${tab.entry.name}`);
+      close.addEventListener('click', (event) => {
+        event.stopPropagation();
+        closeReaderTab(tab.key);
+      });
+
+      tabElement.append(label, close);
+      tabElement.addEventListener('contextmenu', (event) => openReaderTabMenu(event, tab.key));
+      return tabElement;
+    });
+  view.tabs.replaceChildren(...tabs);
+  view.tabs.querySelector('.reader-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// 重建当前全部阅读器窗格的标签栏。
+// 输入：无；输出：无。
+function renderReaderTabs() {
+  for (const pane of readerPaneIds) renderReaderPaneTabs(pane);
 }
 
 function updateReaderActiveRow() {
   document.querySelectorAll('.reader-tree-row.active').forEach((item) => item.classList.remove('active'));
-  if (!activeReaderTabKey) return;
+  const activeTab = openReaderTabs.find((item) => item.key === activeReaderTabKey);
+  if (!activeTab) return;
+  const fileKey = getReaderTabFileKey(activeTab);
   const row = [...document.querySelectorAll('.reader-tree-file')]
-    .find((item) => item.dataset.readerKey === activeReaderTabKey);
+    .find((item) => item.dataset.readerKey === fileKey);
   if (row) row.classList.add('active');
-}
-
-// 重置 Markdown 预览容器与切换控件，供空状态和切换空间时清理残留内容。
-// 输入：无；输出：无。
-function hideReaderMarkdownPreview() {
-  readerMarkdownPreview.hidden = true;
-  readerMarkdownPreview.replaceChildren();
-  readerMarkdownPreview.dataset.tabKey = '';
-  readerEditorHost.hidden = false;
-  readerMarkdownMode.hidden = true;
-  readerMarkdownModeButtons.forEach((button) => {
-    const active = button.dataset.readerMode === 'preview';
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-selected', String(active));
-  });
 }
 
 // 获取指定 Markdown 标签的预览 HTML，无共享渲染模块时回退为纯文本。
@@ -4095,63 +4398,88 @@ function getReaderMarkdownHtml(tab) {
   return pre.outerHTML;
 }
 
-// 按激活标签的模式显示 Monaco 源码或 Markdown 预览，并同步切换按钮与滚动位置。
+// 同步全部阅读器窗格的焦点样式，突出当前接收打开文件操作的窗格。
 // 输入：无；输出：无。
-function applyActiveReaderMode() {
-  const tab = getActiveReaderTab();
+function syncReaderPaneFocusClasses() {
+  for (const pane of readerPaneIds) {
+    const view = readerPaneViews[pane];
+    if (!view) continue;
+    view.root.classList.toggle('is-focused', pane === readerActivePane);
+  }
+}
+
+// 按窗格激活标签的模式显示 Monaco 源码或 Markdown 预览，同步标签、空状态与滚动位置。
+// 输入：pane 窗格标识；输出：无。
+function applyReaderPaneState(pane) {
+  const view = readerPaneViews[pane];
+  if (!view) return;
+  const paneIndex = readerPaneIds.indexOf(pane);
+  view.root.hidden = paneIndex === -1;
+  view.root.classList.toggle('is-focused', pane === readerActivePane && paneIndex !== -1);
+  const tab = getReaderPaneActiveTab(pane);
+  const editor = readerPaneEditors[pane] || null;
+  if (!tab) {
+    if (editor && editor.getModel()) editor.setModel(null);
+    view.preview.hidden = true;
+    view.preview.replaceChildren();
+    view.preview.dataset.tabKey = '';
+    view.editorHost.hidden = false;
+    view.modeToggle.hidden = true;
+    view.modeButtons.forEach((button) => {
+      const active = button.dataset.readerMode === 'preview';
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-selected', String(active));
+    });
+    view.empty.textContent = paneIndex > 0
+      ? tr('从左侧选择一个文件或标签页在此分屏阅读。')
+      : tr('从左侧选择一个文件开始阅读。');
+    view.empty.hidden = false;
+    view.statusPath.textContent = '';
+    view.statusMeta.textContent = '';
+    return;
+  }
   const markdown = isMarkdownReaderTab(tab);
   const mode = markdown ? tab.mode : 'source';
   const showPreview = Boolean(markdown && mode === 'preview');
-  readerMarkdownMode.hidden = !markdown;
-  readerMarkdownModeButtons.forEach((button) => {
+  view.empty.hidden = true;
+  view.statusPath.textContent = `${tab.repositoryName} / ${tab.entry.path}`;
+  view.statusMeta.textContent = tr('{0} · 只读', [formatFileSize(tab.size)]);
+  view.modeToggle.hidden = !markdown;
+  view.modeButtons.forEach((button) => {
     const active = button.dataset.readerMode === mode;
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', String(active));
   });
+  if (editor && editor.getModel() !== tab.model) editor.setModel(tab.model);
   if (showPreview) {
-    if (readerMarkdownPreview.dataset.tabKey !== tab.key) {
-      readerMarkdownPreview.innerHTML = getReaderMarkdownHtml(tab);
-      readerMarkdownPreview.dataset.tabKey = tab.key;
+    if (view.preview.dataset.tabKey !== tab.key) {
+      view.preview.innerHTML = getReaderMarkdownHtml(tab);
+      view.preview.dataset.tabKey = tab.key;
     }
-    readerEditorHost.hidden = true;
-    readerMarkdownPreview.hidden = false;
-    readerMarkdownPreview.scrollTop = Math.max(0, Number(tab.previewScrollTop) || 0);
+    view.editorHost.hidden = true;
+    view.preview.hidden = false;
+    view.preview.scrollTop = Math.max(0, Number(tab.previewScrollTop) || 0);
     return;
   }
-  readerMarkdownPreview.hidden = true;
-  readerEditorHost.hidden = false;
-  if (tab && monacoEditor && monacoEditor.getModel() === tab.model) {
-    monacoEditor.layout();
-    applyReaderScrollPosition({ scrollTop: tab.scrollTop, scrollLeft: tab.scrollLeft });
+  view.preview.hidden = true;
+  view.editorHost.hidden = false;
+  if (editor && editor.getModel() === tab.model) {
+    editor.layout();
+    applyReaderScrollPosition({ scrollTop: tab.scrollTop, scrollLeft: tab.scrollLeft }, pane);
   }
 }
 
-// 切换当前 Markdown 标签在预览与只读源码之间显示，并保存切换前模式的滚动位置。
-// 输入：mode 'preview' 或 'source'；输出：无。
-function setReaderTabMode(mode) {
-  const tab = getActiveReaderTab();
+// 切换指定窗格 Markdown 标签的预览与只读源码模式，并保存切换前的滚动位置。
+// 输入：mode 'preview' 或 'source'，pane 窗格标识；输出：无。
+function setReaderTabMode(mode, pane = readerActivePane) {
+  if (pane !== readerActivePane) focusReaderPane(pane);
+  const tab = getReaderPaneActiveTab(pane);
   if (!tab || !isMarkdownReaderTab(tab)) return;
   const nextMode = mode === 'preview' ? 'preview' : 'source';
   if (tab.mode === nextMode) return;
-  storeActiveReaderScroll();
+  storeReaderPaneScroll(pane);
   tab.mode = nextMode;
-  applyActiveReaderMode();
-  scheduleNavigationStateSave();
-}
-
-function showReaderEmptyState() {
-  activeReaderTabKey = null;
-  hideReaderTreeMenu();
-  if (monacoEditor) monacoEditor.setModel(null);
-  hideReaderMarkdownPreview();
-  readerEmpty.textContent = '从左侧选择一个文件开始阅读。';
-  readerEmpty.hidden = false;
-  readerStatusPath.textContent = '';
-  readerStatusMeta.textContent = '';
-  renderReaderTabs();
-  updateReaderActiveRow();
-  updateReaderRevealButton();
-  resetReaderIndexPanel();
+  applyReaderPaneState(pane);
   scheduleNavigationStateSave();
 }
 
@@ -4170,71 +4498,263 @@ async function openReaderRepositoryForTab(tab, space) {
   void refreshReaderIndexForActiveTab();
 }
 
-// 切换到指定阅读器标签，保存离开标签的滚动位置并恢复目标标签的滚动位置。
+// 在焦点窗格或激活标签变化后刷新文件树高亮、定位按钮、菜单与索引面板。
+// 输入：无；输出：无。
+function refreshReaderActiveTabContext() {
+  hideReaderTabMenu();
+  hideReaderSymbolMenu();
+  hideReaderTreeMenu();
+  updateReaderActiveRow();
+  syncReaderPaneFocusClasses();
+  updateReaderRevealButton();
+  resetReaderReferencesPanel();
+  const tab = getActiveReaderTab();
+  if (tab) {
+    void refreshReaderIndexForActiveTab();
+    void openReaderRepositoryForTab(tab, activeSpace);
+  } else {
+    resetReaderIndexPanel();
+  }
+  scheduleNavigationStateSave();
+}
+
+// 聚焦指定阅读器窗格，保存原窗格滚动位置并切换索引、定位与文件树高亮上下文。
+// 输入：pane 窗格标识；输出：无。
+function focusReaderPane(pane) {
+  if (pane === readerActivePane || !readerPaneIds.includes(pane) || !readerPaneViews[pane]) return;
+  storeActiveReaderScroll();
+  readerActivePane = pane;
+  syncActiveReaderTabKey();
+  refreshReaderActiveTabContext();
+}
+
+// 切换到指定阅读器标签，自动聚焦其所属窗格、保存并恢复滚动位置，同时刷新索引面板。
 // 输入：key 标签键；输出：无。
 function activateReaderTab(key) {
   const tab = openReaderTabs.find((item) => item.key === key);
   if (!tab) return;
-  const previousKey = activeReaderTabKey;
-  if (previousKey && previousKey !== key) storeActiveReaderScroll();
-  activeReaderTabKey = key;
-  if (monacoEditor && monacoEditor.getModel() !== tab.model) {
-    monacoEditor.setModel(tab.model);
-  }
-  readerEmpty.hidden = true;
-  readerStatusPath.textContent = `${tab.repositoryName} / ${tab.entry.path}`;
-  readerStatusMeta.textContent = `${formatFileSize(tab.size)} · 只读`;
-  renderReaderTabs();
-  updateReaderActiveRow();
-  updateReaderRevealButton();
-  hideReaderTabMenu();
-  hideReaderSymbolMenu();
-  hideReaderTreeMenu();
-  resetReaderReferencesPanel();
-  applyActiveReaderMode();
-  scheduleNavigationStateSave();
-  void refreshReaderIndexForActiveTab();
-  void openReaderRepositoryForTab(tab, activeSpace);
+  const pane = getReaderTabPane(tab);
+  if (!readerPaneIds.includes(tab.pane)) tab.pane = pane;
+  const previousPane = readerActivePane;
+  if (previousPane !== pane) storeActiveReaderScroll();
+  const previousKey = readerPaneTabKeys[pane];
+  if (previousKey && previousKey !== key) storeReaderPaneScroll(pane);
+  readerPaneTabKeys[pane] = key;
+  readerActivePane = pane;
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
+  refreshReaderActiveTabContext();
 }
 
-// 关闭单个标签；若关闭的是当前标签，优先激活右侧标签，否则激活左侧，全部关闭时回到空状态。
+// 释放已从 openReaderTabs 移除标签的 Monaco 模型，仍被其他分屏标签共享的模型保持存活。
+// 输入：tabs 已移除的标签数组；输出：无。
+function disposeReaderTabModels(tabs) {
+  const models = new Set(tabs.map((tab) => tab?.model).filter(Boolean));
+  for (const model of models) {
+    if (openReaderTabs.some((tab) => tab.model === model)) continue;
+    model.dispose();
+  }
+}
+
+// 关闭单个标签；优先激活同窗格相邻标签，关闭窗格内最后一个标签时移除该窗格并让右侧窗格顶上。
+// 输入：key 标签键；输出：无。
 function closeReaderTab(key) {
   const index = openReaderTabs.findIndex((tab) => tab.key === key);
   if (index === -1) return;
-  const [tab] = openReaderTabs.splice(index, 1);
-  tab.model.dispose();
-  if (key === activeReaderTabKey) {
-    const next = openReaderTabs[index] || openReaderTabs[index - 1] || null;
-    if (next) activateReaderTab(next.key);
-    else showReaderEmptyState();
-  } else {
-    renderReaderTabs();
-    scheduleNavigationStateSave();
+  const tab = openReaderTabs[index];
+  const pane = getReaderTabPane(tab);
+  const paneTabs = openReaderTabs.filter((item) => getReaderTabPane(item) === pane);
+  const tabIndexInPane = paneTabs.indexOf(tab);
+  openReaderTabs.splice(index, 1);
+  disposeReaderTabModels([tab]);
+  if (readerPaneTabKeys[pane] === key) {
+    const next = paneTabs[tabIndexInPane + 1] || paneTabs[tabIndexInPane - 1] || null;
+    readerPaneTabKeys[pane] = next ? next.key : null;
   }
-  hideReaderTabMenu();
-  hideReaderTreeMenu();
+  if (paneTabs.length <= 1 && readerPaneIds.length > 1) {
+    removeReaderPane(pane);
+  } else if (openReaderTabs.length === 0) {
+    readerPaneTabKeys[pane] = null;
+    readerSplitEnabled = false;
+    readerActivePane = pane;
+  }
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
+  refreshReaderActiveTabContext();
+  requestAnimationFrame(() => {
+    for (const paneId of readerPaneIds) readerPaneEditors[paneId]?.layout();
+  });
 }
 
+// 关闭同一窗格内的其他标签，保留指定标签并激活其所在窗格。
+// 输入：key 保留标签键；输出：无。
 function closeOtherReaderTabs(key) {
   const keep = openReaderTabs.find((tab) => tab.key === key);
   if (!keep) return;
-  openReaderTabs.filter((tab) => tab !== keep).forEach((tab) => tab.model.dispose());
-  openReaderTabs = [keep];
+  const pane = getReaderTabPane(keep);
+  const closing = openReaderTabs.filter((tab) => tab !== keep && getReaderTabPane(tab) === pane);
+  openReaderTabs = openReaderTabs.filter((tab) => tab === keep || getReaderTabPane(tab) !== pane);
+  disposeReaderTabModels(closing);
+  readerPaneTabKeys[pane] = keep.key;
   activateReaderTab(keep.key);
-}
-
-function closeAllReaderTabs() {
-  openReaderTabs.forEach((tab) => tab.model.dispose());
-  openReaderTabs = [];
-  showReaderEmptyState();
   hideReaderTabMenu();
 }
 
-function openReaderTabMenu(event, key) {
+// 将阅读器收敛为单个空窗格，移除多余窗格并释放对应编辑器。
+// 输入：无；输出：无。
+function resetReaderPanesToSingle() {
+  let keepPane = readerPaneIds.find((pane) => readerPaneViews[pane]) || null;
+  if (!keepPane) {
+    if (!readerPaneViews.primary) createReaderPaneView('primary');
+    keepPane = 'primary';
+  }
+  for (const pane of [...readerPaneIds]) {
+    if (pane !== keepPane) removeReaderPane(pane);
+  }
+  for (const pane of Object.keys(readerPaneViews)) {
+    if (pane !== keepPane) removeReaderPane(pane);
+  }
+  readerPaneIds = [keepPane];
+  readerPaneTabKeys = { [keepPane]: null };
+  readerActivePane = keepPane;
+  readerSplitEnabled = false;
+}
+
+// 关闭所有窗格的全部标签，移除多余窗格并回到单窗格空状态。
+// 输入：无；输出：无。
+function closeAllReaderTabs() {
+  const closing = openReaderTabs;
+  openReaderTabs = [];
+  disposeReaderTabModels(closing);
+  resetReaderPanesToSingle();
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
+  refreshReaderActiveTabContext();
+  hideReaderTabMenu();
+}
+
+// 参考 VS Code 向右分屏：在目标标签所在窗格右侧插入新窗格，并把该标签复制到新窗格中显示。
+// 输入：key 触发分屏的阅读器标签键；输出：Promise，无返回值。
+async function splitReaderTabRight(key) {
+  hideReaderTabMenu();
+  const tab = openReaderTabs.find((item) => item.key === key);
+  if (!tab) return;
+  const sourcePane = getReaderTabPane(tab);
+  const sourceIndex = readerPaneIds.indexOf(sourcePane);
+  if (sourceIndex === -1) return;
+  const space = activeSpace;
+  const requestToken = readerRequestToken;
+  const newPaneId = allocateReaderPaneId();
+  createReaderPaneView(newPaneId);
+  readerPaneIds.splice(sourceIndex + 1, 0, newPaneId);
+  readerSplitEnabled = true;
+  await ensureReaderPaneEditor(newPaneId);
+  if (
+    activeSpace !== space
+    || readerRequestToken !== requestToken
+    || !openReaderTabs.includes(tab)
+    || !readerPaneViews[newPaneId]
+    || !readerPaneIds.includes(sourcePane)
+  ) {
+    if (readerPaneViews[newPaneId]) removeReaderPane(newPaneId);
+    syncActiveReaderTabKey();
+    syncReaderPaneUi();
+    return;
+  }
+  storeReaderPaneScroll(sourcePane);
+  const fileKey = getReaderTabFileKey(tab);
+  const duplicate = {
+    key: allocateReaderTabKey(fileKey),
+    fileKey,
+    entry: tab.entry,
+    model: tab.model,
+    size: tab.size,
+    repositoryIndex: tab.repositoryIndex,
+    repositoryName: tab.repositoryName,
+    mode: tab.mode,
+    pane: newPaneId,
+    scrollTop: tab.scrollTop,
+    scrollLeft: tab.scrollLeft,
+    previewScrollTop: tab.previewScrollTop,
+    previewHtml: tab.previewHtml,
+  };
+  openReaderTabs.push(duplicate);
+  readerPaneTabKeys[newPaneId] = duplicate.key;
+  readerActivePane = newPaneId;
+  readerSplitEnabled = true;
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
+  refreshReaderActiveTabContext();
+  requestAnimationFrame(() => {
+    for (const paneId of readerPaneIds) readerPaneEditors[paneId]?.layout();
+  });
+}
+
+// 关闭阅读器全部多分屏：把所有标签合并回最左侧窗格并合并同文件重复标签，保留当前焦点窗格的激活文件。
+// 输入：无；输出：无。
+function disableReaderSplit() {
+  if (readerPaneIds.length <= 1) {
+    readerSplitEnabled = false;
+    return;
+  }
+  for (const paneId of readerPaneIds) storeReaderPaneScroll(paneId);
+  const focusPaneKey = readerPaneTabKeys[readerActivePane] || null;
+  const keepPane = readerPaneIds[0];
+  const keepPaneKey = readerPaneTabKeys[keepPane] || null;
+  const nextKey = focusPaneKey || keepPaneKey;
+  const keptByFile = new Map();
+  const keptTabs = [];
+  const dropping = [];
+  for (const tab of openReaderTabs) {
+    const fileKey = getReaderTabFileKey(tab);
+    const existing = keptByFile.get(fileKey);
+    if (!existing) {
+      keptByFile.set(fileKey, tab);
+      keptTabs.push(tab);
+      continue;
+    }
+    if (tab.key === nextKey) {
+      const index = keptTabs.indexOf(existing);
+      if (index !== -1) keptTabs[index] = tab;
+      keptByFile.set(fileKey, tab);
+      dropping.push(existing);
+    } else {
+      dropping.push(tab);
+    }
+  }
+  openReaderTabs = keptTabs;
+  for (const tab of openReaderTabs) tab.pane = keepPane;
+  disposeReaderTabModels(dropping);
+  for (const paneId of [...readerPaneIds]) {
+    if (paneId !== keepPane) removeReaderPane(paneId);
+  }
+  readerPaneIds = [keepPane];
+  readerPaneTabKeys = {
+    [keepPane]: nextKey && openReaderTabs.some((tab) => tab.key === nextKey) ? nextKey : null,
+  };
+  readerActivePane = keepPane;
+  readerSplitEnabled = false;
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
+  refreshReaderActiveTabContext();
+  requestAnimationFrame(() => readerPaneEditors[keepPane]?.layout());
+}
+
+// 打开阅读器标签右键菜单，任意非空窗格都可通过“向右分屏”把当前标签复制到右侧新窗格。
+// 输入：event contextmenu 事件，key 标签键（可为空），paneOverride 可选窗格标识；输出：无。
+function openReaderTabMenu(event, key, paneOverride = null) {
   event.preventDefault();
   hideReaderTreeMenu();
-  readerTabMenuKey = key;
-  readerTabMenu.querySelector('[data-tab-action="close-others"]').disabled = openReaderTabs.length <= 1;
+  hideReaderSymbolMenu();
+  const tab = key ? openReaderTabs.find((item) => item.key === key) : null;
+  const pane = paneOverride || (tab ? getReaderTabPane(tab) : null);
+  if (!pane || !readerPaneViews[pane]) return;
+  readerTabMenuKey = tab ? tab.key : null;
+  readerTabMenuPane = pane;
+  const paneTabCount = openReaderTabs.filter((item) => getReaderTabPane(item) === pane).length;
+  readerTabMenu.querySelector('[data-tab-action="split-right"]').disabled = !tab;
+  readerTabMenu.querySelector('[data-tab-action="unsplit"]').disabled = readerPaneIds.length < 2;
+  readerTabMenu.querySelector('[data-tab-action="close-others"]').disabled = !tab || paneTabCount <= 1;
   readerTabMenu.hidden = false;
   const rect = readerTabMenu.getBoundingClientRect();
   const left = Math.min(event.clientX, window.innerWidth - rect.width - 8);
@@ -4243,9 +4763,18 @@ function openReaderTabMenu(event, key) {
   readerTabMenu.style.top = `${Math.max(8, top)}px`;
 }
 
+// 在指定窗格的空白区域或编辑器内打开右键菜单，菜单目标为该窗格的激活标签。
+// 输入：event contextmenu 事件，paneId 窗格标识；输出：无。
+function openReaderPaneMenu(event, paneId) {
+  if (!readerPaneViews[paneId]) return;
+  const tab = getReaderPaneActiveTab(paneId);
+  openReaderTabMenu(event, tab ? tab.key : null, paneId);
+}
+
 function hideReaderTabMenu() {
   readerTabMenu.hidden = true;
   readerTabMenuKey = null;
+  readerTabMenuPane = null;
 }
 
 // 将仓库相对路径拼接到仓库根目录，生成当前平台格式的绝对路径。
@@ -4369,8 +4898,9 @@ async function revealActiveReaderFile() {
   }
   if (activeSpace !== space || !openReaderTabs.includes(tab)) return;
 
+  const fileKey = getReaderTabFileKey(tab);
   const fileRow = expanded && [...readerTree.querySelectorAll('.reader-tree-file')]
-    .find((item) => item.dataset.readerKey === tab.key);
+    .find((item) => item.dataset.readerKey === fileKey);
   if (!fileRow) {
     showReaderTreeStatus('无法在文件树中定位当前文件。');
     return;
@@ -4382,35 +4912,39 @@ async function revealActiveReaderFile() {
   setTimeout(() => fileRow.classList.remove('is-revealed'), 1400);
 }
 
+// 重置阅读器：释放全部标签模型、清空全部窗格并收起分屏，用于切换项目空间。
+// 输入：无；输出：无。
 function resetReader() {
   readerRequestToken += 1;
   hideReaderTabMenu();
   hideReaderSymbolMenu();
-  hideReaderMarkdownPreview();
-  openReaderTabs.forEach((tab) => tab.model.dispose());
+  hideReaderTreeMenu();
+  const closing = openReaderTabs;
   openReaderTabs = [];
-  activeReaderTabKey = null;
-  if (monacoEditor) monacoEditor.setModel(null);
-  readerEmpty.textContent = '从左侧选择一个文件开始阅读。';
-  readerEmpty.hidden = false;
-  readerStatusPath.textContent = '';
-  readerStatusMeta.textContent = '';
-  renderReaderTabs();
+  disposeReaderTabModels(closing);
+  resetReaderPanesToSingle();
+  syncActiveReaderTabKey();
+  syncReaderPaneUi();
   updateReaderRevealButton();
   readerTree.replaceChildren();
   showReaderTreeStatus('');
-  hideReaderTreeMenu();
   resetReaderIndexPanel();
 }
 
-// 读取文件并作为新标签打开；已打开文件直接激活，可选定位到指定行列。
+// 读取文件并作为新标签在当前焦点窗格打开；已打开文件直接激活其窗格，可选定位到指定行列。
+// 输入：repositoryIndex 仓库索引、entry 文件项、location 可选 { startRow, startColumn }；输出：标签对象或 null。
 async function openReaderFile(repositoryIndex, entry, location = null) {
   const space = activeSpace;
   if (!space) return null;
   const key = getReaderTabKey(repositoryIndex, entry.path);
-  const existing = openReaderTabs.find((tab) => tab.key === key);
+  const targetPane = readerPaneIds.includes(readerActivePane)
+    ? readerActivePane
+    : (readerPaneIds[0] || 'primary');
+  const existing = openReaderTabs.find(
+    (tab) => getReaderTabFileKey(tab) === key && getReaderTabPane(tab) === targetPane,
+  ) || openReaderTabs.find((tab) => tab.key === key);
   if (existing) {
-    activateReaderTab(key);
+    activateReaderTab(existing.key);
     revealReaderPosition(location);
     return existing;
   }
@@ -4436,22 +4970,26 @@ async function openReaderFile(repositoryIndex, entry, location = null) {
   }
 
   try {
-    await ensureReaderEditor();
+    await ensureReaderPaneEditor(targetPane);
+    if (token !== readerRequestToken || activeSpace !== space) return null;
+    if (!readerPaneIds.includes(targetPane)) return null;
     const model = window.monaco.editor.createModel(result.content, getReaderLanguage(entry.path));
     const tab = {
-      key,
+      key: allocateReaderTabKey(key),
+      fileKey: key,
       entry,
       model,
       size: result.size,
       repositoryIndex,
       repositoryName: getRepositoryName(space.repositories[repositoryIndex].path),
       mode: isMarkdownReaderPath(entry.path) ? 'preview' : 'source',
+      pane: targetPane,
       scrollTop: 0,
       scrollLeft: 0,
       previewScrollTop: 0,
     };
     openReaderTabs.push(tab);
-    activateReaderTab(key);
+    activateReaderTab(tab.key);
     revealReaderPosition(location);
     return tab;
   } catch {
@@ -4741,16 +5279,66 @@ function getActiveTerminalSession() {
   return terminalSessions.find((session) => session.id === activeTerminalId) || null;
 }
 
-// 按当前容器尺寸调整当前激活终端的行列数，面板隐藏或会话未运行时跳过。
+// 获取指定分屏窗格当前显示的终端会话，窗格序号越界或为空时返回 null。
+// 输入：paneIndex 窗格从左到右的索引；输出：会话对象或 null。
+function getTerminalPaneSession(paneIndex) {
+  const id = terminalPaneSessionIds[paneIndex];
+  return terminalSessions.find((session) => session.id === id) || null;
+}
+
+// 校正分屏状态与当前激活会话，确保多窗格只保留存在的、互不重复的会话并按顺序排列。
+// 输入：无；输出：无，直接更新分屏窗格数组、激活窗格索引与激活会话。
+function normalizeTerminalPanes() {
+  const validIds = new Set(terminalSessions.map((session) => session.id));
+  if (!terminalSplitEnabled) {
+    terminalActivePaneIndex = 0;
+    const activeId = validIds.has(activeTerminalId) ? activeTerminalId : null;
+    terminalPaneSessionIds = activeId ? [activeId] : [];
+    activeTerminalId = activeId;
+    return;
+  }
+  const panes = [];
+  const seen = new Set();
+  for (const id of terminalPaneSessionIds) {
+    if (!validIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    panes.push(id);
+  }
+  if (validIds.has(activeTerminalId) && !seen.has(activeTerminalId)) {
+    const insertIndex = Math.min(Math.max(0, terminalActivePaneIndex), panes.length);
+    if (insertIndex < panes.length) panes[insertIndex] = activeTerminalId;
+    else panes.push(activeTerminalId);
+    seen.add(activeTerminalId);
+  }
+  if (panes.length === 0) {
+    terminalPaneSessionIds = [];
+    terminalActivePaneIndex = 0;
+    activeTerminalId = null;
+    return;
+  }
+  let activeIndex = Number.isInteger(terminalActivePaneIndex) ? terminalActivePaneIndex : 0;
+  if (activeIndex < 0 || activeIndex >= panes.length) activeIndex = 0;
+  const activeInPanes = validIds.has(activeTerminalId) ? panes.indexOf(activeTerminalId) : -1;
+  if (activeInPanes >= 0) activeIndex = activeInPanes;
+  else activeTerminalId = panes[activeIndex] || panes[0] || null;
+  terminalPaneSessionIds = panes;
+  terminalActivePaneIndex = activeIndex;
+}
+
+// 按当前容器尺寸调整所有可见终端窗格的行列数，面板隐藏或会话未运行时跳过。
 // 输入：无；输出：无。
 function fitTerminal() {
   if (workspaceTerminal.hidden) return;
-  const session = getActiveTerminalSession();
-  if (!session || session.exited) return;
-  try {
-    session.fitAddon.fit();
-  } catch {
-    // 面板处于布局过渡阶段时忽略尺寸计算错误。
+  const visibleSessions = terminalSplitEnabled
+    ? terminalPaneSessionIds.map((id) => terminalSessions.find((session) => session.id === id)).filter(Boolean)
+    : [getActiveTerminalSession()];
+  for (const session of visibleSessions) {
+    if (!session || session.exited) continue;
+    try {
+      session.fitAddon.fit();
+    } catch {
+      // 面板处于布局过渡阶段时忽略尺寸计算错误。
+    }
   }
 }
 
@@ -4773,22 +5361,43 @@ function createTerminalSessionId() {
   return `term-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
-// 重新渲染终端标签栏，每个标签对应当前空间中的一个独立终端会话。
+// 返回分屏各窗格会话的展示顺序：分屏时按窗格从左到右优先排列可见会话，再排列其余隐藏标签。
+// 输入：无；输出：终端会话数组，未分屏时保持原有创建顺序。
+function getWorkspaceTerminalTabSessions() {
+  if (!terminalSplitEnabled || terminalPaneSessionIds.length <= 1) return terminalSessions;
+  const visibleSessions = [];
+  const visibleIds = new Set();
+  for (const id of terminalPaneSessionIds) {
+    if (visibleIds.has(id)) continue;
+    const session = terminalSessions.find((item) => item.id === id);
+    if (!session) continue;
+    visibleIds.add(id);
+    visibleSessions.push(session);
+  }
+  const hiddenSessions = terminalSessions.filter((session) => !visibleIds.has(session.id));
+  return [...visibleSessions, ...hiddenSessions];
+}
+
+// 重新渲染终端标签栏，每个会话显示为独立标签；分屏时顶部标签改由按窗格分列的窗格标签栏显示。
 // 输入：无，读取 terminalSessions 与 activeTerminalId；输出：无。
 function renderWorkspaceTerminalTabs() {
   workspaceTerminalTabs.replaceChildren();
-  for (const session of terminalSessions) {
+  if (terminalSplitEnabled && terminalPaneSessionIds.length > 1) return;
+  for (const session of getWorkspaceTerminalTabSessions()) {
+    if (!session) continue;
+    const tabActive = session.id === activeTerminalId;
+    const tabLabel = session.repositoryName || '终端';
     const tab = document.createElement('div');
     tab.className = 'workspace-terminal-tab';
-    tab.classList.toggle('active', session.id === activeTerminalId);
-    tab.classList.toggle('is-exited', session.exited);
+    tab.classList.toggle('active', tabActive);
+    tab.classList.toggle('is-exited', Boolean(session.exited));
     const label = document.createElement('button');
     label.type = 'button';
     label.className = 'workspace-terminal-tab-label';
     label.setAttribute('role', 'tab');
-    label.setAttribute('aria-selected', session.id === activeTerminalId ? 'true' : 'false');
-    label.textContent = session.repositoryName || '终端';
-    label.title = [session.repositoryName, session.cwd, session.shell]
+    label.setAttribute('aria-selected', tabActive ? 'true' : 'false');
+    label.textContent = tabLabel;
+    label.title = [tabLabel, session.cwd, session.shell]
       .filter(Boolean)
       .join(' · ') || label.textContent;
     label.addEventListener('click', () => activateTerminalSession(session.id));
@@ -4800,24 +5409,125 @@ function renderWorkspaceTerminalTabs() {
     close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
     close.addEventListener('click', (event) => {
       event.stopPropagation();
-      disposeTerminalSession(session.id);
+      void requestCloseTerminalSession(session.id);
     });
     tab.append(label, close);
+    tab.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, session.id));
     workspaceTerminalTabs.append(tab);
   }
 }
 
-// 根据当前会话列表同步标签栏、面板显隐、激活窗格以及命令与路径信息。
+// 在分屏顶部按窗格列渲染标签，各列与下方窗格等宽并由竖线分隔，标签跟随所在窗格。
+// 输入：无，读取 terminalPaneSessionIds、terminalSessions 与 terminalActivePaneIndex；输出：无。
+function renderWorkspaceTerminalPaneTabs() {
+  workspaceTerminalPaneTabs.replaceChildren();
+  const splitLayout = terminalSplitEnabled && terminalPaneSessionIds.length > 1;
+  workspaceTerminalPaneTabs.hidden = !splitLayout;
+  if (!splitLayout) {
+    workspaceTerminalPaneTabs.style.gridTemplateColumns = '';
+    return;
+  }
+  workspaceTerminalPaneTabs.style.gridTemplateColumns = `repeat(${terminalPaneSessionIds.length}, minmax(0, 1fr))`;
+  terminalPaneSessionIds.forEach((sessionId, paneIndex) => {
+    const column = document.createElement('div');
+    column.className = 'workspace-terminal-pane-tabs-column';
+    const session = terminalSessions.find((item) => item.id === sessionId);
+    if (session) {
+      const tabActive = paneIndex === terminalActivePaneIndex;
+      const tab = document.createElement('div');
+      tab.className = 'workspace-terminal-tab workspace-terminal-pane-tab';
+      tab.classList.toggle('active', tabActive);
+      tab.classList.toggle('is-exited', session.exited);
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'workspace-terminal-tab-label';
+      label.setAttribute('role', 'tab');
+      label.setAttribute('aria-selected', tabActive ? 'true' : 'false');
+      label.textContent = session.repositoryName || '终端';
+      label.title = [session.repositoryName, session.cwd, session.shell]
+        .filter(Boolean)
+        .join(' · ') || label.textContent;
+      label.addEventListener('click', () => {
+        focusTerminalPane(paneIndex);
+        session.terminal.focus();
+      });
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'workspace-terminal-tab-close';
+      close.textContent = '×';
+      close.title = '关闭终端';
+      close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
+      close.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void requestCloseTerminalSession(session.id);
+      });
+      tab.append(label, close);
+      tab.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, session.id));
+      column.append(tab);
+    }
+    workspaceTerminalPaneTabs.append(column);
+  });
+}
+
+// 在右键位置打开终端窗格菜单并隐藏其他菜单；任意可见窗格启用向右分屏，未分屏时禁用取消分屏。
+// 输入：event 右键事件、sessionId 终端会话标识；输出：无。
+function openTerminalTabMenu(event, sessionId) {
+  event.preventDefault();
+  closeTerminalProjectMenu();
+  hideReaderTabMenu();
+  hideReaderSymbolMenu();
+  hideReaderTreeMenu();
+  terminalTabMenuSessionId = sessionId;
+  const inPane = terminalPaneSessionIds.includes(sessionId);
+  workspaceTerminalTabMenu.querySelector('[data-terminal-tab-action="split-right"]').disabled = !inPane;
+  workspaceTerminalTabMenu.querySelector('[data-terminal-tab-action="unsplit"]').disabled = !terminalSplitEnabled
+    || terminalPaneSessionIds.length < 2;
+  workspaceTerminalTabMenu.hidden = false;
+  const rect = workspaceTerminalTabMenu.getBoundingClientRect();
+  const left = Math.min(event.clientX, window.innerWidth - rect.width - 8);
+  const top = Math.min(event.clientY, window.innerHeight - rect.height - 8);
+  workspaceTerminalTabMenu.style.left = `${Math.max(8, left)}px`;
+  workspaceTerminalTabMenu.style.top = `${Math.max(8, top)}px`;
+}
+
+// 收起终端窗格右键菜单并清除目标会话。
+// 输入：无；输出：无。
+function hideTerminalTabMenu() {
+  workspaceTerminalTabMenu.hidden = true;
+  terminalTabMenuSessionId = null;
+}
+
+// 根据当前会话列表同步标签栏、分屏顶部窗格标签列、多窗格显隐与顺序、窗格标题栏、焦点状态以及命令与路径信息。
 // 输入：无；输出：无。
 function syncWorkspaceTerminalUi() {
+  normalizeTerminalPanes();
   renderWorkspaceTerminalTabs();
+  renderWorkspaceTerminalPaneTabs();
   const active = getActiveTerminalSession();
-  workspaceTerminalHost.hidden = terminalSessions.length === 0;
-  workspaceTerminalEmpty.hidden = terminalSessions.length > 0;
+  const hasSessions = terminalSessions.length > 0;
+  const splitLayout = terminalSplitEnabled && terminalPaneSessionIds.length > 1;
+  workspaceTerminalHost.hidden = !hasSessions;
+  workspaceTerminalEmpty.hidden = hasSessions;
+  workspaceTerminalHost.classList.toggle('is-split', splitLayout);
   for (const session of terminalSessions) {
-    session.pane.hidden = session.id !== active?.id;
+    let paneIndex = -1;
+    if (terminalSplitEnabled) paneIndex = terminalPaneSessionIds.indexOf(session.id);
+    else if (session.id === active?.id) paneIndex = 0;
+    const visible = paneIndex >= 0;
+    session.pane.hidden = !visible;
+    const focused = Boolean(visible && splitLayout && paneIndex === terminalActivePaneIndex);
+    session.pane.classList.toggle('is-focused', focused);
+    session.pane.classList.toggle('is-first-pane', visible && paneIndex === 0);
+    if (visible) {
+      session.pane.dataset.paneIndex = String(paneIndex);
+      session.pane.style.order = String(paneIndex + 1);
+    } else {
+      delete session.pane.dataset.paneIndex;
+      session.pane.style.order = '';
+    }
+    syncTerminalPaneHeader(session);
   }
-  workspaceTerminalMeta.hidden = !active;
+  workspaceTerminalMeta.hidden = !active || splitLayout;
   if (!active) {
     workspaceTerminalShell.textContent = '';
     workspaceTerminalCwd.textContent = '';
@@ -4827,6 +5537,19 @@ function syncWorkspaceTerminalUi() {
   workspaceTerminalShell.textContent = active.shell || '';
   workspaceTerminalCwd.textContent = active.ready ? active.cwd : (active.cwd || '正在打开终端…');
   workspaceTerminalCwd.title = active.cwd || '';
+}
+
+// 同步终端窗格内部标题栏，显示该窗格名称、shell 与工作目录。
+// 输入：session 终端会话对象；输出：无，直接更新窗格标题栏文本与提示。
+function syncTerminalPaneHeader(session) {
+  const title = session.repositoryName || '终端';
+  session.paneTitle.textContent = title;
+  session.paneTitle.title = [session.repositoryName, session.cwd, session.shell]
+    .filter(Boolean)
+    .join(' · ') || title;
+  session.paneShell.textContent = session.shell || '';
+  session.paneCwd.textContent = session.ready ? session.cwd : (session.cwd || '正在打开终端…');
+  session.paneCwd.title = session.cwd || '';
 }
 
 // 判断当前平台是否支持终端快捷命令，目前仅 macOS 与 Linux 支持。
@@ -5000,11 +5723,37 @@ async function toggleTerminalProjectMenu() {
   workspaceTerminalMenu.querySelector('button')?.focus();
 }
 
-// 激活指定终端会话，切换可见窗格并更新标签、状态提示与焦点。
+// 聚焦分屏中的指定窗格，并同步当前会话、状态提示与终端焦点。
+// 输入：paneIndex 窗格从左到右索引；输出：无。
+function focusTerminalPane(paneIndex) {
+  if (!terminalSplitEnabled || !Number.isInteger(paneIndex) || paneIndex === terminalActivePaneIndex) return;
+  const session = getTerminalPaneSession(paneIndex);
+  if (!session) return;
+  terminalActivePaneIndex = paneIndex;
+  activeTerminalId = session.id;
+  syncWorkspaceTerminalUi();
+  setTerminalStatus(session.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
+  scheduleTerminalFit();
+}
+
+// 激活指定终端会话；分屏时切换到会话所在窗格，未显示时放入当前焦点窗格。
 // 输入：id 会话标识；输出：无。
 function activateTerminalSession(id) {
   const session = terminalSessions.find((item) => item.id === id);
   if (!session) return;
+  if (terminalSplitEnabled) {
+    const paneIndex = terminalPaneSessionIds.indexOf(id);
+    if (paneIndex >= 0) {
+      terminalActivePaneIndex = paneIndex;
+    } else if (terminalPaneSessionIds.length > 0) {
+      const targetIndex = Math.min(
+        Math.max(0, terminalActivePaneIndex),
+        terminalPaneSessionIds.length - 1,
+      );
+      terminalPaneSessionIds[targetIndex] = id;
+      terminalActivePaneIndex = targetIndex;
+    }
+  }
   activeTerminalId = id;
   syncWorkspaceTerminalUi();
   setTerminalStatus(session.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
@@ -5012,11 +5761,68 @@ function activateTerminalSession(id) {
   if (!workspaceTerminal.hidden) session.terminal.focus();
 }
 
-// 关闭并移除单个终端会话，通知主进程结束对应伪终端，并在关闭激活会话时切换相邻标签。
+// 打开关闭运行中终端的确认弹层并等待用户选择；确认关闭时解析为 true，取消或关闭弹层时解析为 false。
+// 输入：session 将被关闭的终端会话；输出：Promise<boolean>。
+function openTerminalCloseConfirm(session) {
+  if (!terminalCloseConfirm.hidden) closeTerminalCloseConfirm(false);
+  terminalCloseConfirmTrigger = document.activeElement;
+  terminalCloseConfirmSessionId = session.id;
+  const name = session.repositoryName || '终端';
+  terminalCloseConfirmCopy.textContent = `“${name}”中仍有进程正在运行，关闭终端后这些进程将终止。`;
+  terminalCloseConfirm.hidden = false;
+  terminalCloseConfirmCancel.focus();
+  return new Promise((resolve) => {
+    terminalCloseConfirmResolver = resolve;
+  });
+}
+
+// 关闭运行中终端的确认弹层，隐藏界面、恢复焦点并按用户选择解析等待中的关闭请求。
+// 输入：confirmed 是否确认关闭；输出：无。
+function closeTerminalCloseConfirm(confirmed) {
+  if (terminalCloseConfirm.hidden) return;
+  terminalCloseConfirm.hidden = true;
+  terminalCloseConfirmSessionId = null;
+  const resolver = terminalCloseConfirmResolver;
+  terminalCloseConfirmResolver = null;
+  if (terminalCloseConfirmTrigger?.isConnected) {
+    terminalCloseConfirmTrigger.focus({ preventScroll: true });
+  }
+  terminalCloseConfirmTrigger = null;
+  resolver?.(Boolean(confirmed));
+}
+
+// 关闭终端标签前检测是否有运行中进程：已退出或没有子进程时直接关闭，否则弹确认框，取消则保留终端。
+// 输入：sessionId 终端会话标识；输出：Promise<boolean> 是否已关闭会话。
+async function requestCloseTerminalSession(sessionId) {
+  const session = terminalSessions.find((item) => item.id === sessionId);
+  if (!session || closingTerminalSessionIds.has(sessionId)) return false;
+  closingTerminalSessionIds.add(sessionId);
+  try {
+    if (session.exited) return disposeTerminalSession(sessionId);
+    let running = true;
+    try {
+      const result = await window.whyWeave?.isTerminalRunning?.({ id: sessionId });
+      if (result?.ok) running = result.running !== false;
+    } catch {
+      running = true;
+    }
+    if (!terminalSessions.includes(session)) return false;
+    if (running) {
+      const confirmed = await openTerminalCloseConfirm(session);
+      if (!confirmed || !terminalSessions.includes(session)) return false;
+    }
+    return disposeTerminalSession(sessionId);
+  } finally {
+    closingTerminalSessionIds.delete(sessionId);
+  }
+}
+
+// 关闭并移除单个终端会话，同步清理分屏窗格；关闭左侧窗格后其右侧窗格顺序左移，仅剩一个窗格时收起分屏。
 // 输入：id 会话标识、options.silent 为 true 时跳过焦点与状态恢复；输出：是否找到并关闭会话。
 function disposeTerminalSession(id, options = {}) {
   const index = terminalSessions.findIndex((session) => session.id === id);
   if (index === -1) return false;
+  if (terminalTabMenuSessionId === id) hideTerminalTabMenu();
   const [session] = terminalSessions.splice(index, 1);
   try {
     window.whyWeave?.disposeTerminal?.({ id: session.id });
@@ -5029,13 +5835,33 @@ function disposeTerminalSession(id, options = {}) {
     // xterm 已释放时忽略重复释放错误。
   }
   session.pane.remove();
-  const closingActive = activeTerminalId === id;
-  if (closingActive) {
+  const wasActive = activeTerminalId === id;
+  let splitCollapsed = false;
+  if (terminalSplitEnabled) {
+    const paneIndex = terminalPaneSessionIds.indexOf(id);
+    if (paneIndex >= 0) {
+      terminalPaneSessionIds.splice(paneIndex, 1);
+      if (terminalPaneSessionIds.length <= 1) {
+        terminalSplitEnabled = false;
+        terminalActivePaneIndex = 0;
+        activeTerminalId = terminalPaneSessionIds[0] || null;
+        splitCollapsed = true;
+      } else if (wasActive || terminalActivePaneIndex === paneIndex) {
+        terminalActivePaneIndex = Math.min(paneIndex, terminalPaneSessionIds.length - 1);
+        activeTerminalId = terminalPaneSessionIds[terminalActivePaneIndex] || null;
+      } else if (terminalActivePaneIndex > paneIndex) {
+        terminalActivePaneIndex -= 1;
+      }
+    } else if (wasActive) {
+      const fallback = terminalSessions[index] || terminalSessions[index - 1] || null;
+      activeTerminalId = fallback ? fallback.id : null;
+    }
+  } else if (wasActive) {
     const fallback = terminalSessions[Math.min(index, terminalSessions.length - 1)] || null;
     activeTerminalId = fallback ? fallback.id : null;
   }
   syncWorkspaceTerminalUi();
-  if (closingActive && !options.silent) {
+  if ((wasActive || splitCollapsed) && !options.silent) {
     const active = getActiveTerminalSession();
     setTerminalStatus(active?.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
     if (active && !workspaceTerminal.hidden) {
@@ -5046,21 +5872,25 @@ function disposeTerminalSession(id, options = {}) {
   return true;
 }
 
-// 销毁当前空间的全部终端会话并清空界面，用于切换空间或回到欢迎页。
+// 销毁当前空间的全部终端会话，清空多窗格状态与界面，用于切换空间或回到欢迎页。
 // 输入：无；输出：无。
 function disposeAllWorkspaceTerminalSessions() {
+  if (!terminalCloseConfirm.hidden) closeTerminalCloseConfirm(false);
   for (const session of [...terminalSessions]) {
     disposeTerminalSession(session.id, { silent: true });
   }
   terminalSessions = [];
   activeTerminalId = null;
+  terminalSplitEnabled = false;
+  terminalActivePaneIndex = 0;
+  terminalPaneSessionIds = [];
   workspaceTerminalHost.replaceChildren();
   syncWorkspaceTerminalUi();
   setTerminalStatus('');
 }
 
-// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令，包含 xterm 窗格、标签和 PTY 连接。
-// 输入：repositoryIndex 项目仓库索引，options.quickCommand 快捷命令 { name, script }；输出：会话对象，失败时返回 null。
+// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令、指定显示名称，并插入或替换指定窗格。
+// 输入：repositoryIndex 项目仓库索引，options.quickCommand 快捷命令 { name, script }，options.displayName 显示名称，options.insertPaneIndex 插入窗格索引，options.paneIndex 替换窗格索引；输出：会话对象，失败时返回 null。
 async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   const space = activeSpace;
   if (!space) return null;
@@ -5082,16 +5912,33 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   const quickCommand = quickCommandName && quickCommandScript
     ? { name: quickCommandName, script: quickCommandScript }
     : null;
+  const displayNameHint = typeof options?.displayName === 'string'
+    ? options.displayName.trim()
+    : '';
   const repositories = Array.isArray(space.repositories) ? space.repositories : [];
   const repository = repositories[repositoryIndex];
-  const initialName = quickCommand?.name
+  const initialName = displayNameHint
+    || quickCommand?.name
     || (typeof repository?.name === 'string' && repository.name.trim()
       ? repository.name.trim()
       : `终端 ${terminalSessions.length + 1}`);
   const initialCwd = typeof repository?.path === 'string' ? repository.path : '';
+  const sessionId = createTerminalSessionId();
   const pane = document.createElement('div');
   pane.className = 'workspace-terminal-pane';
   pane.hidden = true;
+  const paneHead = document.createElement('div');
+  paneHead.className = 'workspace-terminal-pane-head';
+  const paneTitle = document.createElement('span');
+  paneTitle.className = 'workspace-terminal-pane-title';
+  const paneShell = document.createElement('span');
+  paneShell.className = 'workspace-terminal-shell';
+  const paneCwd = document.createElement('span');
+  paneCwd.className = 'workspace-terminal-cwd';
+  paneHead.append(paneTitle, paneShell, paneCwd);
+  const paneBody = document.createElement('div');
+  paneBody.className = 'workspace-terminal-pane-body';
+  pane.append(paneHead, paneBody);
   workspaceTerminalHost.append(pane);
   const terminal = new window.Terminal({
     cursorBlink: true,
@@ -5103,17 +5950,14 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   });
   const fitAddon = new window.FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
-  workspaceTerminalHost.hidden = false;
-  workspaceTerminalEmpty.hidden = true;
-  for (const existing of terminalSessions) existing.pane.hidden = true;
-  pane.hidden = false;
-  terminal.open(pane);
-  const sessionId = createTerminalSessionId();
   const session = {
     id: sessionId,
     terminal,
     fitAddon,
     pane,
+    paneTitle,
+    paneShell,
+    paneCwd,
     spaceDirectoryName: space.directoryName,
     repositoryIndex,
     repositoryName: initialName,
@@ -5125,9 +5969,40 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     quickCommand,
   };
   terminalSessions.push(session);
-  activeTerminalId = sessionId;
+  if (Number.isInteger(options.insertPaneIndex)) {
+    const insertIndex = Math.min(
+      Math.max(0, options.insertPaneIndex),
+      terminalPaneSessionIds.length,
+    );
+    terminalSplitEnabled = true;
+    terminalPaneSessionIds.splice(insertIndex, 0, sessionId);
+    terminalActivePaneIndex = insertIndex;
+    activeTerminalId = sessionId;
+  } else if (terminalSplitEnabled && terminalPaneSessionIds.length > 0) {
+    const requestedIndex = Number.isInteger(options.paneIndex)
+      ? options.paneIndex
+      : terminalActivePaneIndex;
+    const targetIndex = Math.min(
+      Math.max(0, requestedIndex),
+      terminalPaneSessionIds.length - 1,
+    );
+    terminalPaneSessionIds[targetIndex] = sessionId;
+    terminalActivePaneIndex = targetIndex;
+    activeTerminalId = sessionId;
+  } else {
+    activeTerminalId = sessionId;
+  }
   syncWorkspaceTerminalUi();
   setTerminalStatus('');
+  terminal.open(paneBody);
+  const focusPaneFromSession = () => {
+    if (!terminalSplitEnabled) return;
+    const paneIndex = terminalPaneSessionIds.indexOf(sessionId);
+    if (paneIndex >= 0) focusTerminalPane(paneIndex);
+  };
+  pane.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, sessionId), true);
+  pane.addEventListener('pointerdown', focusPaneFromSession);
+  pane.addEventListener('focusin', focusPaneFromSession);
   try {
     fitAddon.fit();
   } catch {
@@ -5176,7 +6051,8 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     return null;
   }
   session.ready = true;
-  session.repositoryName = quickCommand?.name
+  session.repositoryName = displayNameHint
+    || quickCommand?.name
     || (typeof result.repositoryName === 'string' && result.repositoryName.trim()
       ? result.repositoryName.trim()
       : initialName);
@@ -5432,6 +6308,47 @@ async function deleteTerminalLauncherById(id) {
   }
 }
 
+// 退出终端多窗格分屏：仅改变布局，保留所有终端会话继续运行并恢复为独立顶部标签，焦点落在当前焦点窗格会话。
+// 输入：无；输出：无。
+function disableTerminalSplit() {
+  if (!terminalSplitEnabled) return;
+  const focusedId = terminalPaneSessionIds[terminalActivePaneIndex]
+    || terminalPaneSessionIds[0]
+    || activeTerminalId;
+  terminalSplitEnabled = false;
+  terminalActivePaneIndex = 0;
+  terminalPaneSessionIds = focusedId ? [focusedId] : [];
+  activeTerminalId = focusedId || null;
+  syncWorkspaceTerminalUi();
+  const active = getActiveTerminalSession();
+  setTerminalStatus(active?.exited ? '终端进程已退出，点击“重启”可重新打开。' : '');
+  scheduleTerminalFit();
+  if (active && !workspaceTerminal.hidden) active.terminal.focus();
+}
+
+// 参考 VS Code 向右分屏：在目标终端所在窗格右侧插入新窗格并新建独立终端会话，沿用来源终端的显示名称。
+// 输入：sessionId 可见窗格中的终端会话标识；输出：无。
+async function splitTerminalTabRight(sessionId) {
+  hideTerminalTabMenu();
+  const clicked = terminalSessions.find((session) => session.id === sessionId);
+  if (!clicked || !activeSpace) return;
+  const sourcePaneIndex = terminalPaneSessionIds.indexOf(sessionId);
+  if (sourcePaneIndex === -1) return;
+  const space = activeSpace;
+  workspaceTerminal.hidden = false;
+  workspaceTerminalToggle.classList.add('active');
+  workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
+  applyTerminalHeight();
+  const insertPaneIndex = sourcePaneIndex + 1;
+  await createWorkspaceTerminal(clicked.repositoryIndex, {
+    insertPaneIndex,
+    displayName: clicked.repositoryName,
+  });
+  if (activeSpace !== space || !terminalSplitEnabled) return;
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
+}
+
 // 展开终端面板：没有会话时默认打开第一个项目根目录，已有会话时聚焦当前激活标签。
 // 输入：无；输出：无。
 async function openWorkspaceTerminal() {
@@ -5450,16 +6367,40 @@ async function openWorkspaceTerminal() {
   getActiveTerminalSession()?.terminal.focus();
 }
 
-// 重启当前激活终端：关闭旧会话后按相同项目根目录重新创建终端。
+// 重启当前激活终端：关闭旧会话后按相同项目根目录、显示名称在相同窗格位置重新创建终端。
 // 输入：无；输出：无。
 async function restartWorkspaceTerminal() {
   const current = getActiveTerminalSession();
   if (!current || !activeSpace) return;
   const { repositoryIndex, spaceDirectoryName, quickCommand } = current;
+  const displayName = current.repositoryName;
+  const wasSplit = terminalSplitEnabled;
+  const paneIndex = terminalPaneSessionIds.indexOf(current.id);
+  const otherPaneIds = terminalPaneSessionIds.filter((id) => id !== current.id);
   disposeTerminalSession(current.id, { silent: true });
   if (!activeSpace || activeSpace.directoryName !== spaceDirectoryName) return;
   setTerminalStatus('');
-  await createWorkspaceTerminal(repositoryIndex, { quickCommand });
+  const remainingPaneIds = otherPaneIds.filter(
+    (id) => terminalSessions.some((session) => session.id === id),
+  );
+  if (wasSplit && paneIndex >= 0 && remainingPaneIds.length > 0) {
+    const insertPaneIndex = Math.min(paneIndex, remainingPaneIds.length);
+    terminalSplitEnabled = true;
+    terminalPaneSessionIds = remainingPaneIds;
+    terminalActivePaneIndex = insertPaneIndex;
+    activeTerminalId = null;
+    await createWorkspaceTerminal(repositoryIndex, {
+      quickCommand,
+      displayName,
+      insertPaneIndex,
+    });
+  } else {
+    terminalSplitEnabled = false;
+    terminalPaneSessionIds = [];
+    terminalActivePaneIndex = 0;
+    activeTerminalId = null;
+    await createWorkspaceTerminal(repositoryIndex, { quickCommand, displayName });
+  }
   scheduleTerminalFit();
   getActiveTerminalSession()?.terminal.focus();
 }
@@ -5476,6 +6417,7 @@ function hideWorkspaceTerminal() {
 // 在切换项目空间或返回欢迎页时销毁全部终端会话并收起面板。
 // 输入：无；输出：无。
 function resetWorkspaceTerminal() {
+  hideTerminalTabMenu();
   if (!terminalLaunchersModal.hidden) closeTerminalLaunchersModal();
   disposeAllWorkspaceTerminalSessions();
   hideWorkspaceTerminal();
@@ -5497,6 +6439,9 @@ function handleTerminalExit(payload) {
   session.exited = true;
   session.ready = false;
   session.pending = false;
+  if (!terminalCloseConfirm.hidden && terminalCloseConfirmSessionId === session.id) {
+    closeTerminalCloseConfirm(true);
+  }
   const code = Number.isInteger(payload?.exitCode) ? payload.exitCode : null;
   const suffix = code === null ? '' : tr('，退出码 {0}', [code]);
   const notice = tr('[终端进程已退出{0}，点击“重启”可重新打开]', [suffix]);
@@ -5544,37 +6489,46 @@ function endTerminalResize(event) {
   scheduleTerminalFit();
 }
 
-// 把当前激活阅读器标签的滚动偏移记录到标签自身，便于切换标签与多标签恢复。
-// 输入：无；输出：无。
-function storeActiveReaderScroll() {
-  const tab = getActiveReaderTab();
+// 把指定阅读器窗格激活标签的滚动偏移记录到标签自身，便于切换标签与导航恢复。
+// 输入：pane 窗格标识；输出：无。
+function storeReaderPaneScroll(pane) {
+  const tab = getReaderPaneActiveTab(pane);
   if (!tab) return;
+  const view = readerPaneViews[pane];
   if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
-    tab.previewScrollTop = Math.max(0, Math.round(Number(readerMarkdownPreview.scrollTop) || 0));
+    tab.previewScrollTop = Math.max(0, Math.round(Number(view.preview.scrollTop) || 0));
     return;
   }
-  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
-  const scroll = getReaderScrollState();
+  const editor = readerPaneEditors[pane] || null;
+  if (!editor || editor.getModel() !== tab.model) return;
+  const scroll = getReaderScrollState(pane);
   tab.scrollTop = scroll.scrollTop;
   tab.scrollLeft = scroll.scrollLeft;
 }
 
-// 读取当前激活阅读器标签的滚动位置，兼容 getScrollTop/getScrollLeft 与 getScrollPosition。
-// 输入：无；输出：{ scrollTop, scrollLeft }。
-function getReaderScrollState() {
-  const tab = getActiveReaderTab();
-  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) {
+// 把当前焦点窗格激活标签的滚动偏移记录到标签自身。
+// 输入：无；输出：无。
+function storeActiveReaderScroll() {
+  storeReaderPaneScroll(readerActivePane);
+}
+
+// 读取指定窗格激活标签的滚动位置，兼容 getScrollTop/getScrollLeft 与 getScrollPosition。
+// 输入：pane 窗格标识；输出：{ scrollTop, scrollLeft }。
+function getReaderScrollState(pane = readerActivePane) {
+  const tab = getReaderPaneActiveTab(pane);
+  const editor = readerPaneEditors[pane] || null;
+  if (!tab || !editor || editor.getModel() !== tab.model) {
     return { scrollTop: 0, scrollLeft: 0 };
   }
   try {
-    if (typeof monacoEditor.getScrollTop === 'function' && typeof monacoEditor.getScrollLeft === 'function') {
+    if (typeof editor.getScrollTop === 'function' && typeof editor.getScrollLeft === 'function') {
       return {
-        scrollTop: Math.max(0, Math.round(Number(monacoEditor.getScrollTop()) || 0)),
-        scrollLeft: Math.max(0, Math.round(Number(monacoEditor.getScrollLeft()) || 0)),
+        scrollTop: Math.max(0, Math.round(Number(editor.getScrollTop()) || 0)),
+        scrollLeft: Math.max(0, Math.round(Number(editor.getScrollLeft()) || 0)),
       };
     }
-    const position = typeof monacoEditor.getScrollPosition === 'function'
-      ? monacoEditor.getScrollPosition()
+    const position = typeof editor.getScrollPosition === 'function'
+      ? editor.getScrollPosition()
       : null;
     return {
       scrollTop: Math.max(0, Math.round(Number(position?.scrollTop) || 0)),
@@ -5585,33 +6539,34 @@ function getReaderScrollState() {
   }
 }
 
-// 将保存的滚动偏移应用到当前激活的 Monaco 模型，并在下一帧布局完成后再次校正。
-// 输入：position { scrollTop, scrollLeft }；输出：无。
-function applyReaderScrollPosition(position) {
-  const tab = getActiveReaderTab();
+// 将保存的滚动偏移应用到指定窗格激活标签，并在下一帧布局完成后再次校正。
+// 输入：position { scrollTop, scrollLeft }，pane 窗格标识；输出：无。
+function applyReaderScrollPosition(position, pane = readerActivePane) {
+  const tab = getReaderPaneActiveTab(pane);
   if (!tab) return;
+  const view = readerPaneViews[pane];
   const scrollTop = Math.max(0, Number(position?.scrollTop) || 0);
   const scrollLeft = Math.max(0, Number(position?.scrollLeft) || 0);
   if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
     tab.previewScrollTop = Math.round(scrollTop);
     const applyPreview = () => {
-      if (activeReaderTabKey !== tab.key || tab.mode !== 'preview') return;
-      readerMarkdownPreview.scrollTop = scrollTop;
+      if (readerPaneTabKeys[pane] !== tab.key || tab.mode !== 'preview') return;
+      view.preview.scrollTop = scrollTop;
     };
     applyPreview();
     requestAnimationFrame(applyPreview);
     return;
   }
-  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  const editor = readerPaneEditors[pane] || null;
+  if (!editor || editor.getModel() !== tab.model) return;
   tab.scrollTop = Math.round(scrollTop);
   tab.scrollLeft = Math.round(scrollLeft);
   const apply = () => {
-    if (!monacoEditor || monacoEditor.getModel() !== tab.model || activeReaderTabKey !== tab.key) {
-      return;
-    }
+    if (readerPaneEditors[pane] !== editor || editor.getModel() !== tab.model) return;
+    if (readerPaneTabKeys[pane] !== tab.key) return;
     try {
-      monacoEditor.layout();
-      monacoEditor.setScrollPosition({ scrollTop, scrollLeft });
+      editor.layout();
+      editor.setScrollPosition({ scrollTop, scrollLeft });
     } catch {
       // 编辑器已切换或释放时忽略滚动恢复错误。
     }
@@ -6820,7 +7775,12 @@ document.addEventListener('keydown', (event) => {
     closeInferenceConfirm();
     return;
   }
+  if (!terminalCloseConfirm.hidden) {
+    closeTerminalCloseConfirm(false);
+    return;
+  }
   if (!readerTabMenu.hidden) hideReaderTabMenu();
+  if (!workspaceTerminalTabMenu.hidden) hideTerminalTabMenu();
   if (window.location.hash === '#all-spaces') closeAllSpacesView();
   else if (!workspaceDiffDrawer.hidden) closeDiffDrawer();
   else if (!workspaceChangeDetail.hidden) closeChangeDetail();
@@ -6836,6 +7796,9 @@ inferenceConfirmBackdrop.addEventListener('click', closeInferenceConfirm);
 inferenceConfirmSubmit.addEventListener('click', () => {
   void submitInferenceConfirm();
 });
+terminalCloseConfirmCancel.addEventListener('click', () => closeTerminalCloseConfirm(false));
+terminalCloseConfirmBackdrop.addEventListener('click', () => closeTerminalCloseConfirm(false));
+terminalCloseConfirmSubmit.addEventListener('click', () => closeTerminalCloseConfirm(true));
 changeDetailAuthorCode.addEventListener('click', () => {
   openCodeRefDiff(changeDetailAuthorCode);
 });
@@ -6931,11 +7894,37 @@ workspaceViewButtons.forEach((button) => {
   button.addEventListener('click', () => setWorkspaceView(button.dataset.workspaceView));
 });
 
+workspaceTerminalTabMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-terminal-tab-action]');
+  if (!button || button.disabled) return;
+  const sessionId = terminalTabMenuSessionId;
+  if (button.dataset.terminalTabAction === 'split-right' && sessionId) {
+    void splitTerminalTabRight(sessionId);
+  } else if (button.dataset.terminalTabAction === 'unsplit') {
+    hideTerminalTabMenu();
+    if (sessionId) activateTerminalSession(sessionId);
+    disableTerminalSplit();
+  }
+});
+
 readerTabMenu.addEventListener('click', (event) => {
   const button = event.target.closest('[data-tab-action]');
   if (!button || button.disabled) return;
-  if (button.dataset.tabAction === 'close-others' && readerTabMenuKey) closeOtherReaderTabs(readerTabMenuKey);
-  else if (button.dataset.tabAction === 'close-all') closeAllReaderTabs();
+  const key = readerTabMenuKey;
+  const pane = readerTabMenuPane;
+  if (button.dataset.tabAction === 'split-right') {
+    if (key) void splitReaderTabRight(key);
+    else hideReaderTabMenu();
+  } else if (button.dataset.tabAction === 'unsplit') {
+    hideReaderTabMenu();
+    if (key) activateReaderTab(key);
+    else if (pane) focusReaderPane(pane);
+    disableReaderSplit();
+  } else if (button.dataset.tabAction === 'close-others' && key) {
+    closeOtherReaderTabs(key);
+  } else if (button.dataset.tabAction === 'close-all') {
+    closeAllReaderTabs();
+  }
 });
 
 readerSymbolMenu.addEventListener('click', (event) => {
@@ -6980,7 +7969,7 @@ readerReferencesBack.addEventListener('click', resetReaderReferencesPanel);
 readerReferencesClose.addEventListener('click', resetReaderReferencesPanel);
 
 // 点击声明行末尾的引用数时打开对应符号的引用列表。
-readerEditorHost.addEventListener('click', (event) => {
+readerPanesContainer.addEventListener('click', (event) => {
   const target = event.target instanceof Element ? event.target.closest('.reader-editor-ref-count') : null;
   if (!target) return;
   const marker = [...target.classList].find((name) => name.startsWith('reader-editor-ref-symbol-'));
@@ -6993,22 +7982,32 @@ readerEditorHost.addEventListener('click', (event) => {
   void openReaderReferencesForDeclaration(declaration);
 });
 
-// 编辑器内右键点击声明位置时展示“查找引用”菜单。
-readerEditorHost.addEventListener('contextmenu', (event) => {
-  if (!activeReaderTabKey || readerIndexDeclarations.length === 0) {
-    hideReaderSymbolMenu();
-    return;
+// 编辑器内右键优先展示声明“查找引用”菜单，其余窗格区域展示当前窗格的标签操作菜单。
+readerPanesContainer.addEventListener('contextmenu', (event) => {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest('.reader-tab')) return;
+  const paneRoot = event.target.closest('.reader-editor');
+  if (!paneRoot) return;
+  const paneId = paneRoot.dataset.readerPane;
+  if (!readerPaneViews[paneId]) return;
+  if (event.target.closest('.reader-editor-host') && paneId === readerActivePane) {
+    if (activeReaderTabKey && readerIndexDeclarations.length > 0) {
+      const declaration = findReaderDeclarationAtEditorEvent(event);
+      if (declaration) {
+        openReaderSymbolMenu(event, declaration);
+        return;
+      }
+    }
   }
-  const declaration = findReaderDeclarationAtEditorEvent(event);
-  if (!declaration) {
-    hideReaderSymbolMenu();
-    return;
-  }
-  openReaderSymbolMenu(event, declaration);
+  hideReaderSymbolMenu();
+  openReaderPaneMenu(event, paneId);
 });
 
 document.addEventListener('click', (event) => {
   if (!readerTabMenu.hidden && !readerTabMenu.contains(event.target)) hideReaderTabMenu();
+  if (!workspaceTerminalTabMenu.hidden && !workspaceTerminalTabMenu.contains(event.target)) {
+    hideTerminalTabMenu();
+  }
   if (!readerSymbolMenu.hidden && !readerSymbolMenu.contains(event.target)) hideReaderSymbolMenu();
   if (!readerTreeMenu.hidden && !readerTreeMenu.contains(event.target)) hideReaderTreeMenu();
   if (
@@ -7021,14 +8020,27 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('contextmenu', (event) => {
-  if (!readerTabMenu.hidden && !readerTabMenu.contains(event.target) && !event.target.closest('.reader-tab')) {
+  if (
+    !readerTabMenu.hidden
+    && !readerTabMenu.contains(event.target)
+    && !event.target.closest('.reader-tab')
+    && !event.target.closest('.reader-editor')
+  ) {
     hideReaderTabMenu();
+  }
+  if (
+    !workspaceTerminalTabMenu.hidden
+    && !workspaceTerminalTabMenu.contains(event.target)
+    && !event.target.closest('.workspace-terminal-tab')
+    && !event.target.closest('.workspace-terminal-pane')
+  ) {
+    hideTerminalTabMenu();
   }
   if (
     !readerSymbolMenu.hidden
     && !readerSymbolMenu.contains(event.target)
     && !event.target.closest('.reader-declaration-item')
-    && !readerEditorHost.contains(event.target)
+    && !readerPanesContainer.contains(event.target)
   ) {
     hideReaderSymbolMenu();
   }
@@ -7044,16 +8056,17 @@ document.addEventListener('contextmenu', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideReaderTabMenu();
+    hideTerminalTabMenu();
     hideReaderSymbolMenu();
     hideReaderTreeMenu();
     if (!readerIndexPanel.hidden) resetReaderReferencesPanel();
   }
 });
 
-readerTabs.addEventListener('scroll', hideReaderTabMenu);
 readerTree.addEventListener('scroll', hideReaderTreeMenu);
 window.addEventListener('resize', () => {
   hideReaderTabMenu();
+  hideTerminalTabMenu();
   hideReaderSymbolMenu();
   hideReaderTreeMenu();
 });
@@ -7061,29 +8074,8 @@ readerRevealButton.addEventListener('click', () => {
   void revealActiveReaderFile();
 });
 
-// 点击 Markdown 预览/源码按钮时切换当前 Markdown 标签的显示模式。
-readerMarkdownMode.addEventListener('click', (event) => {
-  const button = event.target instanceof Element ? event.target.closest('[data-reader-mode]') : null;
-  if (!button) return;
-  setReaderTabMode(button.dataset.readerMode);
-});
-
-// 滚动 Markdown 预览时记录位置并防抖保存页面导航状态。
-readerMarkdownPreview.addEventListener('scroll', () => {
-  storeActiveReaderScroll();
-  scheduleNavigationStateSave();
-});
-
-// 拦截预览内链接点击，只允许通过系统浏览器打开 HTTP(S) 与 mailto 地址，避免页面跳转离开应用。
-readerMarkdownPreview.addEventListener('click', (event) => {
-  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
-  if (!link) return;
-  event.preventDefault();
-  const href = link.getAttribute('href') || '';
-  if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
-    void window.whyWeave?.openExternal?.(href);
-  }
-});
+bindReaderPaneView('primary', readerPaneViews.primary);
+syncReaderPaneUi();
 
 // 图标栏提示浮层：固定定位即时显示，避免原生 title 的延迟和容器裁切。
 const railTooltip = document.createElement('div');
@@ -7198,6 +8190,7 @@ window.addEventListener('beforeunload', () => {
     }
   }
 });
+workspaceTerminalTabs.addEventListener('scroll', hideTerminalTabMenu);
 const workspaceTerminalObserver = new ResizeObserver(() => scheduleTerminalFit());
 workspaceTerminalObserver.observe(workspaceTerminalHost);
 

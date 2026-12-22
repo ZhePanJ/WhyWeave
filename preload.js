@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('whyWeave', {
   saveTerminalLauncher: (payload) => ipcRenderer.invoke('terminal:launchers:save', payload),
   deleteTerminalLauncher: (payload) => ipcRenderer.invoke('terminal:launchers:delete', payload),
   createTerminal: (payload) => ipcRenderer.invoke('terminal:create', payload),
+  isTerminalRunning: (payload) => ipcRenderer.invoke('terminal:is-running', payload),
   writeTerminal: (payload) => ipcRenderer.send('terminal:write', payload),
   resizeTerminal: (payload) => ipcRenderer.send('terminal:resize', payload),
   disposeTerminal: (payload) => ipcRenderer.send('terminal:dispose', payload),

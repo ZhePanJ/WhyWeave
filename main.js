@@ -47,7 +47,12 @@ const {
 } = require('./inference/provider');
 const { IndexService } = require('./code-index/service');
 const { createIndexHandlers } = require('./code-index/ipc');
-const { registerTerminalIpc, disposeAllTerminals } = require('./terminal/service');
+const {
+  registerTerminalIpc,
+  disposeAllTerminals,
+  hasTerminalSessions,
+  hasRunningTerminalProcesses,
+} = require('./terminal/service');
 const { registerTerminalLaunchersIpc } = require('./terminal/launchers');
 const { createIntentRuntime } = require('./intent/dist/main/bootstrap');
 const { LegacyProviderAdapter, loadLegacyProviderModule } = require('./intent/dist/main/provider/legacy-adapter');
@@ -1565,6 +1570,29 @@ function updateDockMenu() {
   app.dock.setMenu(Menu.buildFromTemplate(template));
 }
 
+// 关闭窗口或退出应用前检测运行中的终端进程，存在时弹出确认框并返回用户是否继续。
+// 输入：window 关联窗口或 null，target { title, detail } 提示文本；输出：Promise<boolean>。
+async function confirmCloseRunningTerminals(window, target) {
+  const sender = window && !window.isDestroyed() ? window.webContents : null;
+  if (!(await hasRunningTerminalProcesses(sender))) return true;
+  const options = {
+    type: 'warning',
+    title: target.title,
+    message: '终端中仍有进程正在运行。',
+    detail: target.detail,
+    buttons: ['仍要关闭', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+  };
+  const { response } = window
+    ? await dialog.showMessageBox(window, options)
+    : await dialog.showMessageBox(options);
+  return response === 0;
+}
+
+let quitApproved = false;
+let quitPromptOpen = false;
+
 // 创建主窗口并恢复上次窗口位置与尺寸；openWelcome 为 true 时进入启动页而非恢复上次页面。
 // 输入：options.openWelcome 是否默认打开启动页；输出：新建的 BrowserWindow。
 function createWindow(options = {}) {
@@ -1608,14 +1636,38 @@ function createWindow(options = {}) {
   }
 
   if (shouldMaximize) window.maximize();
+  let forceCloseWindow = false;
+  let closePromptOpen = false;
+  const saveWindowStateOnClose = () => {
+    if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer);
+    windowStateSaveTimer = null;
+    saveWindowState(window);
+  };
   window.on('resize', () => scheduleWindowStateSave(window));
   window.on('move', () => scheduleWindowStateSave(window));
   window.on('maximize', () => scheduleWindowStateSave(window));
   window.on('unmaximize', () => scheduleWindowStateSave(window));
-  window.on('close', () => {
-    if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer);
-    windowStateSaveTimer = null;
-    saveWindowState(window);
+  window.on('close', (event) => {
+    if (forceCloseWindow || quitApproved || !hasTerminalSessions(window.webContents)) {
+      saveWindowStateOnClose();
+      return;
+    }
+    event.preventDefault();
+    if (closePromptOpen) return;
+    closePromptOpen = true;
+    void confirmCloseRunningTerminals(window, {
+      title: '关闭窗口',
+      detail: '关闭窗口后，该窗口中的终端及其运行中的进程都将终止。',
+    })
+      .then((confirmed) => {
+        closePromptOpen = false;
+        if (!confirmed || window.isDestroyed()) return;
+        forceCloseWindow = true;
+        window.close();
+      })
+      .catch(() => {
+        closePromptOpen = false;
+      });
   });
   window.on('page-title-updated', () => updateDockMenu());
   window.on('closed', () => updateDockMenu());
@@ -1657,6 +1709,28 @@ app.on('window-all-closed', () => {
 
 let indexShutdownPromise = null;
 app.on('before-quit', (event) => {
+  if (!quitApproved) {
+    if (hasTerminalSessions()) {
+      event.preventDefault();
+      if (quitPromptOpen) return;
+      quitPromptOpen = true;
+      void confirmCloseRunningTerminals(null, {
+        title: '退出 WhyWeave',
+        detail: '退出后，所有终端及其运行中的进程都将终止。',
+      })
+        .then((confirmed) => {
+          quitPromptOpen = false;
+          if (!confirmed) return;
+          quitApproved = true;
+          app.quit();
+        })
+        .catch(() => {
+          quitPromptOpen = false;
+        });
+      return;
+    }
+    quitApproved = true;
+  }
   disposeAllTerminals();
   if (intentRuntimeInstance) {
     intentRuntimeInstance.dispose();

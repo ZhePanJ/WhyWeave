@@ -630,6 +630,7 @@ h1 {
 }
 
 .workspace-terminal-head {
+  position: relative;
   flex: 0 0 auto;
   height: 34px;
   display: flex;
@@ -640,6 +641,13 @@ h1 {
   background: var(--surface-subtle);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
+}
+
+.workspace-terminal-title,
+.workspace-terminal-tabs,
+.workspace-terminal-actions {
+  position: relative;
+  z-index: 2;
 }
 
 .workspace-terminal-title {
@@ -673,6 +681,40 @@ h1 {
 
 .workspace-terminal-tabs::-webkit-scrollbar {
   display: none;
+}
+
+.workspace-terminal-pane-tabs {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  pointer-events: none;
+}
+
+.workspace-terminal-pane-tabs[hidden] {
+  display: none;
+}
+
+.workspace-terminal-pane-tabs-column {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.workspace-terminal-pane-tabs-column:first-child {
+  padding-left: 64px;
+}
+
+.workspace-terminal-pane-tabs-column:last-child {
+  padding-right: 148px;
+}
+
+.workspace-terminal-pane-tabs-column + .workspace-terminal-pane-tabs-column {
+  border-left: 1px solid var(--border-default);
 }
 
 .workspace-terminal-tab {
@@ -796,8 +838,8 @@ h1 {
 }
 
 .workspace-terminal-new {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .workspace-terminal-menu {
@@ -976,10 +1018,72 @@ h1 {
 .workspace-terminal-pane {
   position: absolute;
   inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
 .workspace-terminal-pane[hidden] {
   display: none;
+}
+
+.workspace-terminal-host.is-split {
+  display: flex;
+}
+
+.workspace-terminal-host.is-split .workspace-terminal-pane {
+  position: relative;
+  inset: auto;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--border-default);
+}
+
+.workspace-terminal-host.is-split .workspace-terminal-pane.is-first-pane {
+  border-left: none;
+}
+
+.workspace-terminal-pane.is-focused {
+  box-shadow: inset 0 2px 0 var(--accent-solid);
+}
+
+.workspace-terminal-pane-head {
+  flex: 0 0 auto;
+  min-height: 24px;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workspace-terminal-host.is-split .workspace-terminal-pane-head {
+  display: flex;
+}
+
+.workspace-terminal-pane-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-terminal-pane.is-focused .workspace-terminal-pane-title {
+  color: var(--text-accent-strong);
+}
+
+.workspace-terminal-pane-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .workspace-terminal-pane .xterm {
@@ -1739,13 +1843,32 @@ h1 {
   color: var(--text-success);
 }
 
+.reader-panes {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
 .reader-editor {
   position: relative;
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--surface-base);
+}
+
+.reader-editor[hidden] {
+  display: none;
+}
+
+.reader-editor:not(.is-first-pane) {
+  border-left: 1px solid var(--border-default);
+}
+
+.reader-editor.is-focused .reader-statusbar {
+  box-shadow: inset 0 2px 0 var(--accent-solid);
 }
 
 .reader-filebar {
@@ -1834,7 +1957,8 @@ h1 {
   background: var(--surface-muted);
 }
 
-.reader-tab-menu {
+.reader-tab-menu,
+.workspace-terminal-tab-menu {
   position: fixed;
   z-index: 70;
   min-width: 132px;
@@ -1845,11 +1969,13 @@ h1 {
   box-shadow: 0 8px 24px rgba(var(--shadow-rgb), 0.14);
 }
 
-.reader-tab-menu[hidden] {
+.reader-tab-menu[hidden],
+.workspace-terminal-tab-menu[hidden] {
   display: none;
 }
 
-.reader-tab-menu button {
+.reader-tab-menu button,
+.workspace-terminal-tab-menu button {
   width: 100%;
   padding: 7px 10px;
   color: var(--text-strong);
@@ -1862,11 +1988,13 @@ h1 {
   cursor: pointer;
 }
 
-.reader-tab-menu button:hover:not(:disabled) {
+.reader-tab-menu button:hover:not(:disabled),
+.workspace-terminal-tab-menu button:hover:not(:disabled) {
   background: var(--surface-muted);
 }
 
-.reader-tab-menu button:disabled {
+.reader-tab-menu button:disabled,
+.workspace-terminal-tab-menu button:disabled {
   color: var(--text-subtle);
   cursor: default;
 }

@@ -818,25 +818,27 @@
                 <p class="reader-tree-status" id="reader-tree-status" role="status" hidden></p>
               </aside>
 
-              <section class="reader-editor" aria-label="代码阅读器">
-                <div class="reader-filebar">
-                  <div class="reader-tabs" id="reader-tabs" role="tablist" aria-label="已打开的文件"></div>
-                  <div class="reader-filebar-tools">
-                    <div class="reader-mode-toggle" id="reader-markdown-mode" role="tablist" aria-label="Markdown 视图" hidden>
-                      <button type="button" class="reader-mode-button active" data-reader-mode="preview" role="tab" aria-selected="true">预览</button>
-                      <button type="button" class="reader-mode-button" data-reader-mode="source" role="tab" aria-selected="false">源码</button>
+              <div class="reader-panes" id="reader-panes">
+                <section class="reader-editor is-focused is-first-pane" id="reader-pane-primary" data-reader-pane="primary" aria-label="代码阅读器">
+                  <div class="reader-filebar">
+                    <div class="reader-tabs" id="reader-tabs" role="tablist" aria-label="已打开的文件"></div>
+                    <div class="reader-filebar-tools">
+                      <div class="reader-mode-toggle" id="reader-markdown-mode" role="tablist" aria-label="Markdown 视图" hidden>
+                        <button type="button" class="reader-mode-button active" data-reader-mode="preview" role="tab" aria-selected="true">预览</button>
+                        <button type="button" class="reader-mode-button" data-reader-mode="source" role="tab" aria-selected="false">源码</button>
+                      </div>
+                      <span class="reader-readonly-badge">只读</span>
                     </div>
-                    <span class="reader-readonly-badge">只读</span>
                   </div>
-                </div>
-                <div class="reader-editor-host" id="reader-editor-host"></div>
-                <div class="reader-markdown-preview" id="reader-markdown-preview" aria-label="Markdown 预览" hidden></div>
-                <p class="reader-empty" id="reader-empty">从左侧选择一个文件开始阅读。</p>
-                <footer class="reader-statusbar">
-                  <span id="reader-status-path"></span>
-                  <span id="reader-status-meta"></span>
-                </footer>
-              </section>
+                  <div class="reader-editor-host" id="reader-editor-host"></div>
+                  <div class="reader-markdown-preview" id="reader-markdown-preview" aria-label="Markdown 预览" hidden></div>
+                  <p class="reader-empty" id="reader-empty">从左侧选择一个文件开始阅读。</p>
+                  <footer class="reader-statusbar">
+                    <span id="reader-status-path"></span>
+                    <span id="reader-status-meta"></span>
+                  </footer>
+                </section>
+              </div>
 
               <aside class="reader-index-panel" id="reader-index-panel" aria-label="符号引用列表" hidden>
                 <div class="reader-index-head">
@@ -874,6 +876,8 @@
               </aside>
 
               <div class="reader-tab-menu" id="reader-tab-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-tab-action="split-right">向右分屏</button>
+                <button type="button" role="menuitem" data-tab-action="unsplit">取消分屏</button>
                 <button type="button" role="menuitem" data-tab-action="close-others">关闭其他</button>
                 <button type="button" role="menuitem" data-tab-action="close-all">关闭所有</button>
               </div>
@@ -1308,6 +1312,13 @@
                   role="tablist"
                   aria-label="终端会话"
                 ></div>
+                <div
+                  class="workspace-terminal-pane-tabs"
+                  id="workspace-terminal-pane-tabs"
+                  role="tablist"
+                  aria-label="分屏终端会话"
+                  hidden
+                ></div>
                 <div class="workspace-terminal-actions">
                   <div class="workspace-terminal-launcher">
                     <button
@@ -1318,7 +1329,7 @@
                       aria-label="打开项目根目录终端"
                       aria-haspopup="menu"
                       aria-expanded="false"
-                    >＋</button>
+                    >新增终端+</button>
                     <div
                       class="workspace-terminal-menu"
                       id="workspace-terminal-menu"
@@ -1343,6 +1354,10 @@
                   >✕</button>
                 </div>
               </header>
+              <div class="workspace-terminal-tab-menu" id="workspace-terminal-tab-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-terminal-tab-action="split-right">向右分屏</button>
+                <button type="button" role="menuitem" data-terminal-tab-action="unsplit">取消分屏</button>
+              </div>
               <div class="workspace-terminal-meta" id="workspace-terminal-meta" hidden>
                 <span class="workspace-terminal-shell" id="workspace-terminal-shell"></span>
                 <span class="workspace-terminal-cwd" id="workspace-terminal-cwd"></span>
@@ -1392,6 +1407,18 @@
                 <div class="inference-modal-actions">
                   <button type="button" class="workspace-inference-button" id="inference-confirm-cancel">取消</button>
                   <button type="button" class="workspace-inference-button primary" id="inference-confirm-submit">确认并发送</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="inference-modal" id="terminal-close-confirm" hidden>
+              <div class="inference-modal-backdrop" id="terminal-close-confirm-backdrop" aria-hidden="true"></div>
+              <div class="inference-modal-panel" role="dialog" aria-modal="true" aria-labelledby="terminal-close-confirm-title">
+                <h2 id="terminal-close-confirm-title">关闭运行中的终端？</h2>
+                <p class="inference-modal-copy" id="terminal-close-confirm-copy"></p>
+                <div class="inference-modal-actions">
+                  <button type="button" class="workspace-inference-button" id="terminal-close-confirm-cancel">取消</button>
+                  <button type="button" class="workspace-inference-button primary" id="terminal-close-confirm-submit">仍要关闭</button>
                 </div>
               </div>
             </div>
