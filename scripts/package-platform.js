@@ -203,7 +203,7 @@ function runElectronBuilder(builderCli, target, options, configPath) {
   runCommand(process.execPath, args, { cwd: ROOT_DIR });
 }
 
-// 编译 intent/ 与 search/ TypeScript 产物，确保打包使用最新编译结果。
+// 编译 intent/、search/ 与 appearance/ TypeScript 产物，确保打包使用最新编译结果。
 function buildIntent() {
   console.log('编译 TypeScript...');
   const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -211,6 +211,9 @@ function buildIntent() {
     shell: process.platform === 'win32',
   });
   runCommand(npmCommand, ['run', 'search:build'], {
+    shell: process.platform === 'win32',
+  });
+  runCommand(npmCommand, ['run', 'appearance:build'], {
     shell: process.platform === 'win32',
   });
 }

@@ -13,8 +13,33 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_COLS = 500;
 const MAX_ROWS = 200;
+const MAX_QUICK_COMMAND_NAME_LENGTH = 60;
+const MAX_QUICK_COMMAND_SCRIPT_LENGTH = 20000;
 
 let ptyModule = null;
+
+// 校验终端快捷命令载荷，当前仅支持 macOS 和 Linux，非法时返回错误信息。
+// 输入：rawQuickCommand 快捷命令对象与 platform 平台标识；输出：{ ok, command } 或错误信息。
+function normalizeTerminalQuickCommand(rawQuickCommand, platform = process.platform) {
+  if (rawQuickCommand === undefined || rawQuickCommand === null) {
+    return { ok: true, command: null };
+  }
+  if (platform !== 'darwin' && platform !== 'linux') {
+    return { ok: false, message: '快捷命令暂仅支持 macOS 和 Linux。' };
+  }
+  if (typeof rawQuickCommand !== 'object' || Array.isArray(rawQuickCommand)) {
+    return { ok: false, message: '快捷命令无效。' };
+  }
+  const name = typeof rawQuickCommand.name === 'string' ? rawQuickCommand.name.trim() : '';
+  if (!name || name.length > MAX_QUICK_COMMAND_NAME_LENGTH) {
+    return { ok: false, message: '终端名称无效。' };
+  }
+  const script = typeof rawQuickCommand.script === 'string' ? rawQuickCommand.script.trim() : '';
+  if (!script || script.length > MAX_QUICK_COMMAND_SCRIPT_LENGTH || script.includes('\0')) {
+    return { ok: false, message: 'Shell 脚本无效。' };
+  }
+  return { ok: true, command: { name, script } };
+}
 
 // 确保 macOS/Linux 下 node-pty 的 spawn-helper 具有执行权限，并返回 node-pty 模块。
 // 输入：无；输出：node-pty 模块对象。
@@ -141,6 +166,7 @@ function disposeTerminalSession(id) {
   const session = sessions.get(id);
   if (!session) return false;
   sessions.delete(id);
+  if (session.quickCommandTimer) clearTimeout(session.quickCommandTimer);
   try {
     session.pty.kill();
   } catch {
@@ -166,10 +192,11 @@ function trackSender(sender) {
 }
 
 // 组装终端进程环境变量，补充常见终端变量并移除可能影响 shell 启动的 Electron 标记。
-// 输入：无；输出：字符串键值环境变量对象。
-function buildTerminalEnv() {
+// 输入：extraEnv 可选附加环境变量；输出：字符串键值环境变量对象。
+function buildTerminalEnv(extraEnv = {}) {
   const env = {
     ...process.env,
+    ...extraEnv,
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
     TERM_PROGRAM: 'WhyWeave',
@@ -178,8 +205,8 @@ function buildTerminalEnv() {
   return env;
 }
 
-// 创建终端会话并绑定数据/退出事件；创建失败时返回错误信息而不抛出。
-// 输入：sender、payload { sessionId, spaceDirectoryName, repositoryIndex, cols, rows } 与空间读取依赖；输出：创建结果。
+// 创建终端会话并绑定数据/退出事件，可选执行快捷命令；创建失败时返回错误信息而不抛出。
+// 输入：sender、payload { sessionId, spaceDirectoryName, repositoryIndex, cols, rows, quickCommand } 与空间读取依赖；输出：创建结果。
 async function createTerminalSession(sender, payload, dependencies) {
   const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
   if (!isValidSessionId(sessionId)) {
@@ -196,9 +223,17 @@ async function createTerminalSession(sender, payload, dependencies) {
   );
   if (!resolved.ok) return resolved;
 
+  const quickCommandResult = normalizeTerminalQuickCommand(
+    payload?.quickCommand,
+    dependencies?.platform,
+  );
+  if (!quickCommandResult.ok) return quickCommandResult;
+  const quickCommand = quickCommandResult.command;
+
   const shell = resolveTerminalShell();
   const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
   const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
+  const extraEnv = quickCommand ? { WHYWEAVE_TERMINAL_SCRIPT: quickCommand.script } : {};
   let ptyProcess;
   try {
     const pty = loadNodePty();
@@ -207,7 +242,7 @@ async function createTerminalSession(sender, payload, dependencies) {
       cols,
       rows,
       cwd: resolved.cwd,
-      env: buildTerminalEnv(),
+      env: buildTerminalEnv(extraEnv),
     });
   } catch (error) {
     return { ok: false, message: `无法启动终端：${error.message}` };
@@ -219,16 +254,47 @@ async function createTerminalSession(sender, payload, dependencies) {
     pty: ptyProcess,
     sender,
     cwd: resolved.cwd,
+    quickCommandTimer: null,
   };
   sessions.set(sessionId, session);
+  let quickCommandSent = false;
+  let quickCommandDataSeen = false;
+  const clearQuickCommandTimer = () => {
+    if (session.quickCommandTimer !== null) {
+      clearTimeout(session.quickCommandTimer);
+      session.quickCommandTimer = null;
+    }
+  };
+  const sendQuickCommand = () => {
+    clearQuickCommandTimer();
+    if (!quickCommand || quickCommandSent || sessions.get(sessionId) !== session) return;
+    quickCommandSent = true;
+    try {
+      ptyProcess.write('eval "$WHYWEAVE_TERMINAL_SCRIPT"\r');
+    } catch {
+      // shell 已退出时忽略写入错误，由退出事件通知界面。
+    }
+  };
+  const scheduleQuickCommand = (delay) => {
+    if (!quickCommand || quickCommandSent || sessions.get(sessionId) !== session) return;
+    clearQuickCommandTimer();
+    session.quickCommandTimer = setTimeout(sendQuickCommand, delay);
+    session.quickCommandTimer.unref?.();
+  };
   ptyProcess.onData((data) => {
     if (sessions.get(sessionId) !== session) return;
     sendToRenderer(sender, 'terminal:data', { id: sessionId, data });
+    if (quickCommand && !quickCommandSent && !quickCommandDataSeen) {
+      quickCommandDataSeen = true;
+      scheduleQuickCommand(80);
+    }
   });
   ptyProcess.onExit(({ exitCode, signal }) => {
+    clearQuickCommandTimer();
     if (sessions.get(sessionId) === session) sessions.delete(sessionId);
     sendToRenderer(sender, 'terminal:exit', { id: sessionId, exitCode, signal });
   });
+  if (quickCommand) scheduleQuickCommand(800);
   return {
     ok: true,
     id: sessionId,
@@ -236,6 +302,7 @@ async function createTerminalSession(sender, payload, dependencies) {
     shell: shell.label,
     repositoryName: resolved.repositoryName,
     repositoryIndex: resolved.repositoryIndex,
+    quickCommandName: quickCommand?.name || null,
   };
 }
 
@@ -287,4 +354,5 @@ module.exports = {
   disposeAllTerminals,
   resolveTerminalShell,
   resolveTerminalWorkingDirectory,
+  normalizeTerminalQuickCommand,
 };

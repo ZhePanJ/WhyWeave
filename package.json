@@ -6,9 +6,9 @@
   "description": "WhyWeave code change understanding desktop app",
   "main": "main.js",
   "scripts": {
-    "prestart": "npm run intent:build && npm run search:build && npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
+    "prestart": "npm run intent:build && npm run search:build && npm run appearance:build && npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
     "start": "electron .",
-    "pretest": "npm run intent:build && npm run search:build && npm run grammars:prepare",
+    "pretest": "npm run intent:build && npm run search:build && npm run appearance:build && npm run grammars:prepare",
     "test": "node --test \"tests/**/*.test.js\"",
     "grammars:prepare": "node scripts/prepare-grammars.js",
     "grammars:update": "node scripts/update-grammars.js",
@@ -23,8 +23,10 @@
     "package:linux": "node scripts/package-platform.js --platform linux --arch x64",
     "intent:build": "tsc -p intent/tsconfig.json && tsc -p intent/tsconfig.renderer.json",
     "search:build": "tsc -p search/tsconfig.json",
+    "appearance:build": "tsc -p appearance/tsconfig.json",
     "intent:typecheck": "tsc -p intent/tsconfig.json --noEmit && tsc -p intent/tsconfig.renderer.json --noEmit",
-    "search:typecheck": "tsc -p search/tsconfig.json --noEmit"
+    "search:typecheck": "tsc -p search/tsconfig.json --noEmit",
+    "appearance:typecheck": "tsc -p appearance/tsconfig.json --noEmit"
   },
   "build": {
     "appId": "com.whyweave.desktop",
@@ -49,8 +51,11 @@
       "hook-onboarding.js",
       "capture-reader.js",
       "navigation-state.js",
+      "recent-spaces.js",
+      "theme-bootstrap.js",
       "language.js",
       "i18n.js",
+      "markdown-preview.js",
       "project-diff.js",
       "record-confirmations.js",
       "record-views.js",
@@ -62,6 +67,7 @@
       "inference/**",
       "intent/dist/**",
       "search/dist/**",
+      "appearance/dist/**",
       "code-index/**",
       "terminal/**",
       "node_modules/monaco-editor/min/**",

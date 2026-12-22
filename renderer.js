@@ -128,8 +128,12 @@ const workspaceSearchSpaceName = document.getElementById('workspace-search-space
 const readerRevealButton = document.getElementById('reader-reveal');
 const readerTabs = document.getElementById('reader-tabs');
 const readerTabMenu = document.getElementById('reader-tab-menu');
+const readerTreeMenu = document.getElementById('reader-tree-menu');
 const readerEmpty = document.getElementById('reader-empty');
 const readerEditorHost = document.getElementById('reader-editor-host');
+const readerMarkdownMode = document.getElementById('reader-markdown-mode');
+const readerMarkdownModeButtons = [...document.querySelectorAll('[data-reader-mode]')];
+const readerMarkdownPreview = document.getElementById('reader-markdown-preview');
 const readerStatusPath = document.getElementById('reader-status-path');
 const readerStatusMeta = document.getElementById('reader-status-meta');
 const readerIndexStatus = document.getElementById('reader-index-status');
@@ -171,7 +175,11 @@ const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-
 const settingsPanelAi = document.getElementById('settings-panel-ai');
 const settingsPanelHook = document.getElementById('settings-panel-hook');
 const settingsPanelLanguage = document.getElementById('settings-panel-language');
+const settingsPanelAppearance = document.getElementById('settings-panel-appearance');
 const settingsPanelShortcuts = document.getElementById('settings-panel-shortcuts');
+const themePreferenceInputs = [...document.querySelectorAll('input[name="theme-preference"]')];
+const themeSettingsStatus = document.getElementById('theme-settings-status');
+const themeSettingsClose = document.getElementById('theme-settings-close');
 const shortcutSearchInput = document.getElementById('shortcut-search-input');
 const shortcutSearchReset = document.getElementById('shortcut-search-reset');
 const shortcutSettingsStatus = document.getElementById('shortcut-settings-status');
@@ -211,6 +219,19 @@ const workspaceTerminalClose = document.getElementById('workspace-terminal-close
 const workspaceTerminalHost = document.getElementById('workspace-terminal-host');
 const workspaceTerminalEmpty = document.getElementById('workspace-terminal-empty');
 const workspaceTerminalStatus = document.getElementById('workspace-terminal-status');
+const terminalLaunchersModal = document.getElementById('terminal-launchers-modal');
+const terminalLaunchersClose = document.getElementById('terminal-launchers-close');
+const terminalLaunchersScopeButtons = [...document.querySelectorAll('[data-launcher-scope]')];
+const terminalLaunchersList = document.getElementById('terminal-launchers-list');
+const terminalLaunchersEmpty = document.getElementById('terminal-launchers-empty');
+const terminalLaunchersNew = document.getElementById('terminal-launchers-new');
+const terminalLaunchersForm = document.getElementById('terminal-launchers-form');
+const terminalLaunchersEditorTitle = document.getElementById('terminal-launchers-editor-title');
+const terminalLauncherNameInput = document.getElementById('terminal-launcher-name');
+const terminalLauncherScriptInput = document.getElementById('terminal-launcher-script');
+const terminalLaunchersStatus = document.getElementById('terminal-launchers-status');
+const terminalLauncherResetButton = document.getElementById('terminal-launcher-reset');
+const terminalLauncherSaveButton = document.getElementById('terminal-launcher-save');
 
 // Monaco 的 AMD loader 在 file:// 下会把 worker 解析到文件系统根目录，需显式指向本地脚本。
 window.MonacoEnvironment = {
@@ -260,10 +281,16 @@ let activeTerminalId = null;
 let terminalHeight = 280;
 let terminalFitFrame = null;
 let terminalDragState = null;
+let terminalLauncherScope = 'global';
+let terminalLauncherEditingId = null;
+let terminalLauncherEntries = { global: [], space: [] };
+let terminalLauncherBusy = false;
 let readerRequestToken = 0;
 let openReaderTabs = [];
 let activeReaderTabKey = null;
 let readerTabMenuKey = null;
+let readerTreeMenuTarget = null;
+let readerTreeStatusTimer = null;
 let readerIndexStatusToken = 0;
 let readerDeclarationsToken = 0;
 let readerReferencesToken = 0;
@@ -279,6 +306,16 @@ let llmSettingsTesting = false;
 let llmSettingsTestToken = 0;
 let languageSettingsState = null;
 let languageSettingsSaving = false;
+const systemThemeQuery = typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-color-scheme: dark)')
+  : null;
+let themePreference = ['light', 'dark', 'system'].includes(
+  document.documentElement.dataset.themePreference,
+)
+  ? document.documentElement.dataset.themePreference
+  : 'system';
+let effectiveTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+let themeSettingsSaving = false;
 let shortcutSettings = { search: 'Mod+Shift+F' };
 let shortcutDefaults = { search: 'Mod+Shift+F' };
 let shortcutRecording = false;
@@ -508,10 +545,16 @@ function renderAllSpaces() {
   allSpacesCount.textContent = `${matches.length} 个空间 · 可滚动浏览`;
 }
 
-// 渲染最近打开的前几个空间；全部空间在弹窗中展示，列表为空时显示引导占位。
-function renderSpaces(spaces) {
+// 按主进程提供的最近打开顺序渲染前几个空间；全部空间在弹窗中展示，列表为空时显示引导占位。
+function renderSpaces(spaces, recentDirectoryNames = []) {
   knownSpaces = spaces;
-  const recent = spaces.slice(0, RECENT_SPACE_LIMIT);
+  const spacesByDirectoryName = new Map(
+    spaces.map((space) => [space.directoryName, space]),
+  );
+  const recent = recentDirectoryNames
+    .map((directoryName) => spacesByDirectoryName.get(directoryName))
+    .filter(Boolean)
+    .slice(0, RECENT_SPACE_LIMIT);
   spaceList.replaceChildren(...recent.map((space) => (
     createSpaceRow(space, { previewMeta: true, showArrow: true })
   )));
@@ -547,14 +590,14 @@ async function refreshSpaces() {
   try {
     const result = await window.whyWeave.listSpaces();
     if (!result.ok) {
-      renderSpaces([]);
+      renderSpaces([], []);
       operationStatus.textContent = result.message;
       operationStatus.hidden = false;
       return;
     }
-    renderSpaces(result.spaces);
+    renderSpaces(result.spaces, result.recentDirectoryNames || []);
   } catch {
-    renderSpaces([]);
+    renderSpaces([], []);
     operationStatus.textContent = '读取项目空间列表时发生错误。';
     operationStatus.hidden = false;
   }
@@ -598,6 +641,21 @@ function getReaderLanguage(filePath) {
   if (fileName === 'makefile') return 'makefile';
   const extension = fileName.includes('.') ? fileName.split('.').at(-1) : '';
   return READER_LANGUAGES[extension] || 'plaintext';
+}
+
+// 判断文件是否应按 Markdown 文档打开预览，优先复用共享渲染模块的扩展名规则。
+// 输入：filePath 仓库内相对路径；输出：布尔值。
+function isMarkdownReaderPath(filePath) {
+  if (window.WhyWeaveMarkdown?.isMarkdownPath) {
+    return window.WhyWeaveMarkdown.isMarkdownPath(filePath);
+  }
+  return /\.(?:md|markdown)$/i.test(String(filePath || ''));
+}
+
+// 判断阅读器标签是否为 Markdown 文档，决定是否展示预览/源码切换控件。
+// 输入：tab 阅读器标签；输出：布尔值。
+function isMarkdownReaderTab(tab) {
+  return Boolean(tab && isMarkdownReaderPath(tab.entry?.path));
 }
 
 const JAVA_PACKAGE_LANGUAGES = new Set(['java', 'kotlin', 'scala', 'groovy']);
@@ -2459,8 +2517,15 @@ function setWorkspaceView(view) {
   scheduleNavigationStateSave();
 }
 
-function showReaderTreeStatus(message) {
-  readerTreeStatus.textContent = message;
+// 显示或清除文件树状态提示，并支持以成功样式展示复制反馈。
+// 输入：message 提示文本与 options { success }；输出：无。
+function showReaderTreeStatus(message, options = {}) {
+  if (readerTreeStatusTimer !== null) {
+    clearTimeout(readerTreeStatusTimer);
+    readerTreeStatusTimer = null;
+  }
+  readerTreeStatus.textContent = message ? tr(message) : '';
+  readerTreeStatus.classList.toggle('is-success', Boolean(options.success && message));
   readerTreeStatus.hidden = !message;
 }
 
@@ -2762,7 +2827,7 @@ async function ensureReaderEditor() {
   monacoEditor = monaco.editor.create(readerEditorHost, {
     value: '',
     language: 'plaintext',
-    theme: 'vs',
+    theme: getMonacoTheme(),
     readOnly: true,
     domReadOnly: true,
     automaticLayout: true,
@@ -2975,7 +3040,7 @@ async function ensureProjectDiffEditor() {
   if (monacoDiffEditor) return monacoDiffEditor;
   const monaco = await loadMonaco();
   monacoDiffEditor = monaco.editor.createDiffEditor(projectDiffEditorHost, {
-    theme: 'vs',
+    theme: getMonacoTheme(),
     readOnly: true,
     domReadOnly: true,
     automaticLayout: true,
@@ -3683,6 +3748,7 @@ async function cancelReaderIndexForActiveTab() {
 function openReaderSymbolMenu(event, declaration) {
   event.preventDefault();
   hideReaderTabMenu();
+  hideReaderTreeMenu();
   readerSymbolMenuDeclaration = declaration;
   readerSymbolMenu.hidden = false;
   const rect = readerSymbolMenu.getBoundingClientRect();
@@ -3714,7 +3780,14 @@ function findReaderDeclarationAtEditorEvent(event) {
 // 在当前 Monaco 模型中定位到声明的行列并居中显示。
 function revealReaderPosition(location) {
   const tab = getActiveReaderTab();
-  if (!location || !tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  if (!location || !tab) return;
+  if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
+    storeActiveReaderScroll();
+    tab.mode = 'source';
+    applyActiveReaderMode();
+    scheduleNavigationStateSave();
+  }
+  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
   const row = Number(location.startRow) || 0;
   const col = Number(location.startColumn) || 0;
   const lineNumber = Math.min(Math.max(1, row + 1), tab.model.getLineCount());
@@ -3993,9 +4066,84 @@ function updateReaderActiveRow() {
   if (row) row.classList.add('active');
 }
 
+// 重置 Markdown 预览容器与切换控件，供空状态和切换空间时清理残留内容。
+// 输入：无；输出：无。
+function hideReaderMarkdownPreview() {
+  readerMarkdownPreview.hidden = true;
+  readerMarkdownPreview.replaceChildren();
+  readerMarkdownPreview.dataset.tabKey = '';
+  readerEditorHost.hidden = false;
+  readerMarkdownMode.hidden = true;
+  readerMarkdownModeButtons.forEach((button) => {
+    const active = button.dataset.readerMode === 'preview';
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+}
+
+// 获取指定 Markdown 标签的预览 HTML，无共享渲染模块时回退为纯文本。
+// 输入：tab 阅读器标签；输出：预览 HTML 字符串。
+function getReaderMarkdownHtml(tab) {
+  if (typeof tab.previewHtml === 'string') return tab.previewHtml;
+  const source = tab.model ? tab.model.getValue() : '';
+  if (window.WhyWeaveMarkdown?.render) {
+    tab.previewHtml = window.WhyWeaveMarkdown.render(source);
+    return tab.previewHtml;
+  }
+  const pre = document.createElement('pre');
+  pre.textContent = source;
+  return pre.outerHTML;
+}
+
+// 按激活标签的模式显示 Monaco 源码或 Markdown 预览，并同步切换按钮与滚动位置。
+// 输入：无；输出：无。
+function applyActiveReaderMode() {
+  const tab = getActiveReaderTab();
+  const markdown = isMarkdownReaderTab(tab);
+  const mode = markdown ? tab.mode : 'source';
+  const showPreview = Boolean(markdown && mode === 'preview');
+  readerMarkdownMode.hidden = !markdown;
+  readerMarkdownModeButtons.forEach((button) => {
+    const active = button.dataset.readerMode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  if (showPreview) {
+    if (readerMarkdownPreview.dataset.tabKey !== tab.key) {
+      readerMarkdownPreview.innerHTML = getReaderMarkdownHtml(tab);
+      readerMarkdownPreview.dataset.tabKey = tab.key;
+    }
+    readerEditorHost.hidden = true;
+    readerMarkdownPreview.hidden = false;
+    readerMarkdownPreview.scrollTop = Math.max(0, Number(tab.previewScrollTop) || 0);
+    return;
+  }
+  readerMarkdownPreview.hidden = true;
+  readerEditorHost.hidden = false;
+  if (tab && monacoEditor && monacoEditor.getModel() === tab.model) {
+    monacoEditor.layout();
+    applyReaderScrollPosition({ scrollTop: tab.scrollTop, scrollLeft: tab.scrollLeft });
+  }
+}
+
+// 切换当前 Markdown 标签在预览与只读源码之间显示，并保存切换前模式的滚动位置。
+// 输入：mode 'preview' 或 'source'；输出：无。
+function setReaderTabMode(mode) {
+  const tab = getActiveReaderTab();
+  if (!tab || !isMarkdownReaderTab(tab)) return;
+  const nextMode = mode === 'preview' ? 'preview' : 'source';
+  if (tab.mode === nextMode) return;
+  storeActiveReaderScroll();
+  tab.mode = nextMode;
+  applyActiveReaderMode();
+  scheduleNavigationStateSave();
+}
+
 function showReaderEmptyState() {
   activeReaderTabKey = null;
+  hideReaderTreeMenu();
   if (monacoEditor) monacoEditor.setModel(null);
+  hideReaderMarkdownPreview();
   readerEmpty.textContent = '从左侧选择一个文件开始阅读。';
   readerEmpty.hidden = false;
   readerStatusPath.textContent = '';
@@ -4030,9 +4178,8 @@ function activateReaderTab(key) {
   const previousKey = activeReaderTabKey;
   if (previousKey && previousKey !== key) storeActiveReaderScroll();
   activeReaderTabKey = key;
-  if (monacoEditor) {
-    if (monacoEditor.getModel() !== tab.model) monacoEditor.setModel(tab.model);
-    applyReaderScrollPosition({ scrollTop: tab.scrollTop, scrollLeft: tab.scrollLeft });
+  if (monacoEditor && monacoEditor.getModel() !== tab.model) {
+    monacoEditor.setModel(tab.model);
   }
   readerEmpty.hidden = true;
   readerStatusPath.textContent = `${tab.repositoryName} / ${tab.entry.path}`;
@@ -4042,7 +4189,9 @@ function activateReaderTab(key) {
   updateReaderRevealButton();
   hideReaderTabMenu();
   hideReaderSymbolMenu();
+  hideReaderTreeMenu();
   resetReaderReferencesPanel();
+  applyActiveReaderMode();
   scheduleNavigationStateSave();
   void refreshReaderIndexForActiveTab();
   void openReaderRepositoryForTab(tab, activeSpace);
@@ -4063,6 +4212,7 @@ function closeReaderTab(key) {
     scheduleNavigationStateSave();
   }
   hideReaderTabMenu();
+  hideReaderTreeMenu();
 }
 
 function closeOtherReaderTabs(key) {
@@ -4082,6 +4232,7 @@ function closeAllReaderTabs() {
 
 function openReaderTabMenu(event, key) {
   event.preventDefault();
+  hideReaderTreeMenu();
   readerTabMenuKey = key;
   readerTabMenu.querySelector('[data-tab-action="close-others"]').disabled = openReaderTabs.length <= 1;
   readerTabMenu.hidden = false;
@@ -4095,6 +4246,80 @@ function openReaderTabMenu(event, key) {
 function hideReaderTabMenu() {
   readerTabMenu.hidden = true;
   readerTabMenuKey = null;
+}
+
+// 将仓库相对路径拼接到仓库根目录，生成当前平台格式的绝对路径。
+// 输入：repositoryIndex 仓库索引与 relativePath 仓库内相对路径；输出：绝对路径或空字符串。
+function getReaderAbsolutePath(repositoryIndex, relativePath) {
+  const repository = activeSpace?.repositories?.[repositoryIndex];
+  if (!repository || typeof repository.path !== 'string' || !repository.path) return '';
+  const root = repository.path;
+  if (!relativePath) return root;
+  const separator = window.whyWeave?.platform === 'win32' ? '\\' : '/';
+  const trimmedRoot = root.length > 1 ? root.replace(/[\\/]+$/, '') : root;
+  const prefix = trimmedRoot.endsWith(separator) ? trimmedRoot : `${trimmedRoot}${separator}`;
+  return `${prefix}${relativePath.split('/').join(separator)}`;
+}
+
+// 提取文件树节点的实际名称，仓库根节点使用仓库目录名。
+// 输入：repositoryIndex 仓库索引与 relativePath 仓库内相对路径；输出：节点名称。
+function getReaderTreeEntryName(repositoryIndex, relativePath) {
+  if (relativePath) return relativePath.split('/').at(-1) || relativePath;
+  const root = activeSpace?.repositories?.[repositoryIndex]?.path || '';
+  return root.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || root;
+}
+
+// 在右键位置打开文件树菜单，并隐藏其他阅读器菜单。
+// 输入：event 右键事件与 target { repositoryIndex, relativePath, absolutePath, name }；输出：无。
+function openReaderTreeMenu(event, target) {
+  event.preventDefault();
+  hideReaderTabMenu();
+  hideReaderSymbolMenu();
+  readerTreeMenuTarget = target;
+  readerTreeMenu.hidden = false;
+  const rect = readerTreeMenu.getBoundingClientRect();
+  const left = Math.min(event.clientX, window.innerWidth - rect.width - 8);
+  const top = Math.min(event.clientY, window.innerHeight - rect.height - 8);
+  readerTreeMenu.style.left = `${Math.max(8, left)}px`;
+  readerTreeMenu.style.top = `${Math.max(8, top)}px`;
+}
+
+function hideReaderTreeMenu() {
+  readerTreeMenu.hidden = true;
+  readerTreeMenuTarget = null;
+}
+
+// 根据菜单动作拷贝名称或绝对路径，或请求主进程在文件管理器中打开目标文件夹。
+// 输入：action 菜单动作标识；输出：Promise。
+async function handleReaderTreeMenuAction(action) {
+  const target = readerTreeMenuTarget;
+  if (!target) return;
+  hideReaderTreeMenu();
+  if (action === 'open-folder') {
+    let result;
+    try {
+      result = await window.whyWeave.openReaderInFolder({
+        spaceDirectoryName: activeSpace?.directoryName,
+        repositoryIndex: target.repositoryIndex,
+        relativePath: target.relativePath,
+      });
+    } catch {
+      result = { ok: false, message: '无法打开文件夹。' };
+    }
+    if (!result?.ok) showReaderTreeStatus(result?.message || '无法打开文件夹。');
+    else showReaderTreeStatus('');
+    return;
+  }
+  const text = action === 'copy-path' ? target.absolutePath : target.name;
+  const successMessage = action === 'copy-path' ? '已复制文件路径。' : '已复制文件名。';
+  try {
+    const result = await window.whyWeave.copyText(text);
+    if (!result?.ok) throw new Error(result?.message || '');
+    showReaderTreeStatus(successMessage, { success: true });
+    readerTreeStatusTimer = setTimeout(() => showReaderTreeStatus(''), 2000);
+  } catch (error) {
+    showReaderTreeStatus(error?.message || '复制失败，请重试。');
+  }
 }
 
 function updateReaderRevealButton() {
@@ -4161,6 +4386,7 @@ function resetReader() {
   readerRequestToken += 1;
   hideReaderTabMenu();
   hideReaderSymbolMenu();
+  hideReaderMarkdownPreview();
   openReaderTabs.forEach((tab) => tab.model.dispose());
   openReaderTabs = [];
   activeReaderTabKey = null;
@@ -4173,6 +4399,7 @@ function resetReader() {
   updateReaderRevealButton();
   readerTree.replaceChildren();
   showReaderTreeStatus('');
+  hideReaderTreeMenu();
   resetReaderIndexPanel();
 }
 
@@ -4218,8 +4445,10 @@ async function openReaderFile(repositoryIndex, entry, location = null) {
       size: result.size,
       repositoryIndex,
       repositoryName: getRepositoryName(space.repositories[repositoryIndex].path),
+      mode: isMarkdownReaderPath(entry.path) ? 'preview' : 'source',
       scrollTop: 0,
       scrollLeft: 0,
+      previewScrollTop: 0,
     };
     openReaderTabs.push(tab);
     activateReaderTab(key);
@@ -4376,6 +4605,8 @@ function createReaderFileEntry(repositoryIndex, entry) {
   row.className = 'reader-tree-row reader-tree-file';
   applyReaderGitStatus(row, entry.path, entry.gitStatus, false);
   row.dataset.readerKey = getReaderTabKey(repositoryIndex, entry.path);
+  row.dataset.repositoryIndex = String(repositoryIndex);
+  row.dataset.treePath = entry.path;
 
   const spacer = document.createElement('span');
   spacer.className = 'reader-tree-chevron';
@@ -4598,16 +4829,51 @@ function syncWorkspaceTerminalUi() {
   workspaceTerminalCwd.title = active.cwd || '';
 }
 
-// 收起项目根目录快捷菜单并恢复按钮的展开状态。
+// 判断当前平台是否支持终端快捷命令，目前仅 macOS 与 Linux 支持。
+// 输入：无；输出：布尔值。
+function isTerminalLaunchersSupported() {
+  const platform = window.whyWeave?.platform;
+  return platform === 'darwin' || platform === 'linux';
+}
+
+// 从主进程读取指定作用域的终端快捷命令列表，失败时返回空列表与错误提示。
+// 输入：scope 作用域 'global' 或 'space'；输出：{ ok, launchers, message }。
+async function fetchTerminalLaunchers(scope) {
+  const spaceDirectoryName = scope === 'space' ? activeSpace?.directoryName : undefined;
+  if (scope === 'space' && !spaceDirectoryName) return { ok: true, launchers: [] };
+  if (typeof window.whyWeave?.listTerminalLaunchers !== 'function') {
+    return { ok: false, launchers: [], message: '当前环境不支持终端快捷命令。' };
+  }
+  try {
+    const result = await window.whyWeave.listTerminalLaunchers({ scope, spaceDirectoryName });
+    if (!result?.ok) {
+      return { ok: false, launchers: [], message: result?.message || '读取快捷命令失败，请重试。' };
+    }
+    return { ok: true, launchers: Array.isArray(result.launchers) ? result.launchers : [] };
+  } catch {
+    return { ok: false, launchers: [], message: '读取快捷命令失败，请重试。' };
+  }
+}
+
+// 收起终端启动菜单并恢复按钮的展开状态。
 // 输入：无；输出：无。
 function closeTerminalProjectMenu() {
   workspaceTerminalMenu.hidden = true;
   workspaceTerminalNew.setAttribute('aria-expanded', 'false');
 }
 
-// 根据当前项目空间的仓库列表生成终端快捷入口，点击某项目即打开其根目录终端。
-// 输入：无，读取 activeSpace.repositories；输出：无。
-function renderTerminalProjectMenu() {
+// 向终端启动菜单插入分组标题。
+// 输入：label 标题文案；输出：无。
+function appendTerminalMenuHeading(label) {
+  const heading = document.createElement('div');
+  heading.className = 'workspace-terminal-menu-heading';
+  heading.textContent = label;
+  workspaceTerminalMenu.append(heading);
+}
+
+// 根据项目仓库与快捷命令生成终端启动菜单，点击仓库打开根目录终端，点击快捷命令执行脚本。
+// 输入：menuState { global, space, quickCommandsSupported }；输出：无。
+function renderTerminalProjectMenu(menuState = {}) {
   workspaceTerminalMenu.replaceChildren();
   const repositories = Array.isArray(activeSpace?.repositories) ? activeSpace.repositories : [];
   if (repositories.length === 0) {
@@ -4615,39 +4881,120 @@ function renderTerminalProjectMenu() {
     empty.className = 'workspace-terminal-menu-empty';
     empty.textContent = '当前项目空间没有可用的项目仓库。';
     workspaceTerminalMenu.append(empty);
+  } else {
+    appendTerminalMenuHeading('项目根目录');
+    repositories.forEach((repository, index) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'workspace-terminal-menu-item';
+      item.setAttribute('role', 'menuitem');
+      const name = typeof repository?.name === 'string' && repository.name.trim()
+        ? repository.name.trim()
+        : `项目 ${index + 1}`;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'workspace-terminal-menu-name';
+      nameEl.textContent = name;
+      const pathEl = document.createElement('span');
+      pathEl.className = 'workspace-terminal-menu-path';
+      pathEl.textContent = typeof repository?.path === 'string' ? repository.path : '';
+      item.append(nameEl, pathEl);
+      item.addEventListener('click', () => {
+        closeTerminalProjectMenu();
+        void openTerminalForProject(index);
+      });
+      workspaceTerminalMenu.append(item);
+    });
+  }
+
+  const divider = document.createElement('div');
+  divider.className = 'workspace-terminal-menu-divider';
+  workspaceTerminalMenu.append(divider);
+
+  if (!menuState.quickCommandsSupported) {
+    const note = document.createElement('div');
+    note.className = 'workspace-terminal-menu-note';
+    note.textContent = '快捷命令暂仅支持 macOS 和 Linux。';
+    workspaceTerminalMenu.append(note);
     return;
   }
-  repositories.forEach((repository, index) => {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'workspace-terminal-menu-item';
-    item.setAttribute('role', 'menuitem');
-    const name = typeof repository?.name === 'string' && repository.name.trim()
-      ? repository.name.trim()
-      : `项目 ${index + 1}`;
-    const nameEl = document.createElement('span');
-    nameEl.className = 'workspace-terminal-menu-name';
-    nameEl.textContent = name;
-    const pathEl = document.createElement('span');
-    pathEl.className = 'workspace-terminal-menu-path';
-    pathEl.textContent = typeof repository?.path === 'string' ? repository.path : '';
-    item.append(nameEl, pathEl);
-    item.addEventListener('click', () => {
-      closeTerminalProjectMenu();
-      void openTerminalForProject(index);
+
+  appendTerminalMenuHeading('快捷命令');
+  const quickItems = [
+    ...(Array.isArray(menuState.global) ? menuState.global : []).map((launcher) => ({
+      launcher,
+      scopeLabel: '全局',
+    })),
+    ...(Array.isArray(menuState.space) ? menuState.space : []).map((launcher) => ({
+      launcher,
+      scopeLabel: '当前空间',
+    })),
+  ];
+  if (quickItems.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'workspace-terminal-menu-empty';
+    empty.textContent = '暂无快捷命令。';
+    workspaceTerminalMenu.append(empty);
+  } else {
+    quickItems.forEach(({ launcher, scopeLabel }) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'workspace-terminal-menu-item workspace-terminal-quick-item';
+      item.setAttribute('role', 'menuitem');
+      item.title = launcher.script || '';
+      const nameRow = document.createElement('span');
+      nameRow.className = 'workspace-terminal-menu-name-row';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'workspace-terminal-menu-name';
+      nameEl.textContent = launcher.name;
+      const scopeEl = document.createElement('span');
+      scopeEl.className = 'workspace-terminal-menu-scope';
+      scopeEl.textContent = scopeLabel;
+      nameRow.append(nameEl, scopeEl);
+      const scriptEl = document.createElement('span');
+      scriptEl.className = 'workspace-terminal-menu-script';
+      scriptEl.textContent = String(launcher.script || '').split('\n')[0];
+      item.append(nameRow, scriptEl);
+      item.addEventListener('click', () => {
+        closeTerminalProjectMenu();
+        void openTerminalForQuickCommand(launcher);
+      });
+      workspaceTerminalMenu.append(item);
     });
-    workspaceTerminalMenu.append(item);
+  }
+  const manage = document.createElement('button');
+  manage.type = 'button';
+  manage.className = 'workspace-terminal-menu-manage';
+  manage.setAttribute('role', 'menuitem');
+  manage.textContent = '管理快捷命令…';
+  manage.addEventListener('click', () => {
+    closeTerminalProjectMenu();
+    void openTerminalLaunchersModal();
   });
+  workspaceTerminalMenu.append(manage);
 }
 
-// 切换项目根目录快捷菜单的展开与收起状态。
+// 展开或收起终端启动菜单，展开前按当前空间加载全局与空间级快捷命令。
 // 输入：无；输出：无。
-function toggleTerminalProjectMenu() {
+async function toggleTerminalProjectMenu() {
   if (!workspaceTerminalMenu.hidden) {
     closeTerminalProjectMenu();
     return;
   }
-  renderTerminalProjectMenu();
+  const spaceDirectoryName = activeSpace?.directoryName || null;
+  const quickCommandsSupported = isTerminalLaunchersSupported();
+  let global = [];
+  let space = [];
+  if (quickCommandsSupported) {
+    const [globalResult, spaceResult] = await Promise.all([
+      fetchTerminalLaunchers('global'),
+      fetchTerminalLaunchers('space'),
+    ]);
+    if (!activeSpace || activeSpace.directoryName !== spaceDirectoryName) return;
+    global = globalResult.launchers;
+    space = spaceResult.launchers;
+    if (!globalResult.ok && !spaceResult.ok) setTerminalStatus(globalResult.message);
+  }
+  renderTerminalProjectMenu({ global, space, quickCommandsSupported });
   workspaceTerminalMenu.hidden = false;
   workspaceTerminalNew.setAttribute('aria-expanded', 'true');
   workspaceTerminalMenu.querySelector('button')?.focus();
@@ -4712,9 +5059,9 @@ function disposeAllWorkspaceTerminalSessions() {
   setTerminalStatus('');
 }
 
-// 为当前项目空间的指定仓库创建独立终端会话，包含 xterm 窗格、标签和主进程 PTY 连接。
-// 输入：repositoryIndex 项目仓库索引，默认 0；输出：会话就绪后的会话对象，失败时返回 null。
-async function createWorkspaceTerminal(repositoryIndex = 0) {
+// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令，包含 xterm 窗格、标签和 PTY 连接。
+// 输入：repositoryIndex 项目仓库索引，options.quickCommand 快捷命令 { name, script }；输出：会话对象，失败时返回 null。
+async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   const space = activeSpace;
   if (!space) return null;
   if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) return null;
@@ -4726,11 +5073,21 @@ async function createWorkspaceTerminal(repositoryIndex = 0) {
     setTerminalStatus('当前环境不支持集成终端。');
     return null;
   }
+  const quickCommandName = typeof options?.quickCommand?.name === 'string'
+    ? options.quickCommand.name.trim()
+    : '';
+  const quickCommandScript = typeof options?.quickCommand?.script === 'string'
+    ? options.quickCommand.script.trim()
+    : '';
+  const quickCommand = quickCommandName && quickCommandScript
+    ? { name: quickCommandName, script: quickCommandScript }
+    : null;
   const repositories = Array.isArray(space.repositories) ? space.repositories : [];
   const repository = repositories[repositoryIndex];
-  const initialName = typeof repository?.name === 'string' && repository.name.trim()
-    ? repository.name.trim()
-    : `终端 ${terminalSessions.length + 1}`;
+  const initialName = quickCommand?.name
+    || (typeof repository?.name === 'string' && repository.name.trim()
+      ? repository.name.trim()
+      : `终端 ${terminalSessions.length + 1}`);
   const initialCwd = typeof repository?.path === 'string' ? repository.path : '';
   const pane = document.createElement('div');
   pane.className = 'workspace-terminal-pane';
@@ -4742,29 +5099,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0) {
     fontSize: 13,
     lineHeight: 1.35,
     scrollback: 5000,
-    theme: {
-      background: '#fbfcfe',
-      foreground: '#263242',
-      cursor: '#3977d5',
-      cursorAccent: '#fbfcfe',
-      selectionBackground: 'rgba(57, 119, 213, 0.18)',
-      black: '#222d3b',
-      red: '#bf5a54',
-      green: '#3b855b',
-      yellow: '#98762c',
-      blue: '#3977d5',
-      magenta: '#8653a0',
-      cyan: '#2f7b8a',
-      white: '#7f8c9b',
-      brightBlack: '#8d99a7',
-      brightRed: '#d06b65',
-      brightGreen: '#4b9b6d',
-      brightYellow: '#b08c3f',
-      brightBlue: '#5a92e0',
-      brightMagenta: '#9c69b5',
-      brightCyan: '#4593a3',
-      brightWhite: '#4d5b6b',
-    },
+    theme: getTerminalTheme(),
   });
   const fitAddon = new window.FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
@@ -4787,6 +5122,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0) {
     ready: false,
     pending: true,
     exited: false,
+    quickCommand,
   };
   terminalSessions.push(session);
   activeTerminalId = sessionId;
@@ -4813,6 +5149,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0) {
       repositoryIndex,
       cols: terminal.cols,
       rows: terminal.rows,
+      ...(quickCommand ? { quickCommand } : {}),
     });
   } catch {
     result = { ok: false, message: '启动终端失败，请重试。' };
@@ -4839,9 +5176,10 @@ async function createWorkspaceTerminal(repositoryIndex = 0) {
     return null;
   }
   session.ready = true;
-  session.repositoryName = typeof result.repositoryName === 'string' && result.repositoryName.trim()
-    ? result.repositoryName.trim()
-    : initialName;
+  session.repositoryName = quickCommand?.name
+    || (typeof result.repositoryName === 'string' && result.repositoryName.trim()
+      ? result.repositoryName.trim()
+      : initialName);
   session.cwd = typeof result.cwd === 'string' && result.cwd ? result.cwd : initialCwd;
   session.shell = typeof result.shell === 'string' ? result.shell : '';
   if (Number.isInteger(result.repositoryIndex) && result.repositoryIndex >= 0) {
@@ -4871,6 +5209,229 @@ async function openTerminalForProject(repositoryIndex) {
   getActiveTerminalSession()?.terminal.focus();
 }
 
+// 展开终端面板，在第一个项目仓库根目录创建终端并执行快捷命令脚本。
+// 输入：launcher 快捷命令 { name, script }；输出：无。
+async function openTerminalForQuickCommand(launcher) {
+  if (!activeSpace || !launcher || typeof launcher.script !== 'string') return;
+  if (!isTerminalLaunchersSupported()) {
+    setTerminalStatus('快捷命令暂仅支持 macOS 和 Linux。');
+    return;
+  }
+  workspaceTerminal.hidden = false;
+  workspaceTerminalToggle.classList.add('active');
+  workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
+  applyTerminalHeight();
+  await createWorkspaceTerminal(0, {
+    quickCommand: { name: launcher.name, script: launcher.script },
+  });
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
+}
+
+// 显示或清除快捷命令弹窗内的状态提示，并区分成功与错误样式。
+// 输入：message 提示文本、options.success 是否为成功提示；输出：无。
+function setTerminalLauncherStatus(message, options = {}) {
+  terminalLaunchersStatus.textContent = message || '';
+  terminalLaunchersStatus.hidden = !message;
+  terminalLaunchersStatus.classList.toggle('is-success', Boolean(options.success));
+}
+
+// 重置快捷命令编辑表单，回到新建状态并清空输入与提示。
+// 输入：无；输出：无。
+function resetTerminalLauncherEditor() {
+  terminalLauncherEditingId = null;
+  terminalLauncherNameInput.value = '';
+  terminalLauncherScriptInput.value = '';
+  terminalLaunchersEditorTitle.textContent = '新建快捷命令';
+  terminalLauncherResetButton.textContent = '取消编辑';
+  setTerminalLauncherStatus('');
+}
+
+// 获取当前作用域已加载的快捷命令列表。
+// 输入：无；输出：快捷命令数组。
+function getTerminalLauncherEntries() {
+  return terminalLauncherEntries[terminalLauncherScope] || [];
+}
+
+// 根据当前作用域的快捷命令渲染弹窗左侧列表，并标记正在编辑的条目。
+// 输入：无；输出：无。
+function renderTerminalLaunchersList() {
+  terminalLaunchersList.replaceChildren();
+  const entries = getTerminalLauncherEntries();
+  terminalLaunchersEmpty.hidden = entries.length > 0;
+  for (const launcher of entries) {
+    const item = document.createElement('div');
+    item.className = 'terminal-launcher-item';
+    item.classList.toggle('active', launcher.id === terminalLauncherEditingId);
+    const main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'terminal-launcher-item-main';
+    const name = document.createElement('span');
+    name.className = 'terminal-launcher-item-name';
+    name.textContent = launcher.name;
+    const script = document.createElement('span');
+    script.className = 'terminal-launcher-item-script';
+    script.textContent = String(launcher.script || '').split('\n')[0];
+    main.append(name, script);
+    main.addEventListener('click', () => selectTerminalLauncherForEdit(launcher.id));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'terminal-launcher-item-delete';
+    remove.textContent = '删除';
+    remove.title = `删除快捷命令 ${launcher.name}`;
+    remove.setAttribute('aria-label', `删除快捷命令 ${launcher.name}`);
+    remove.addEventListener('click', () => {
+      void deleteTerminalLauncherById(launcher.id);
+    });
+    item.append(main, remove);
+    terminalLaunchersList.append(item);
+  }
+}
+
+// 选中一条快捷命令并填充到编辑表单。
+// 输入：id 快捷命令标识；输出：无。
+function selectTerminalLauncherForEdit(id) {
+  const launcher = getTerminalLauncherEntries().find((item) => item.id === id);
+  if (!launcher) return;
+  terminalLauncherEditingId = id;
+  terminalLauncherNameInput.value = launcher.name;
+  terminalLauncherScriptInput.value = launcher.script;
+  terminalLaunchersEditorTitle.textContent = '编辑快捷命令';
+  terminalLauncherResetButton.textContent = '取消编辑';
+  setTerminalLauncherStatus('');
+  renderTerminalLaunchersList();
+  terminalLauncherNameInput.focus();
+}
+
+// 切换快捷命令弹窗的作用域标签并刷新列表与编辑状态。
+// 输入：scope 'global' 或 'space'；输出：无。
+function setTerminalLauncherScope(scope) {
+  if (scope === 'space' && !activeSpace) return;
+  if (scope !== 'global' && scope !== 'space') return;
+  terminalLauncherScope = scope;
+  terminalLaunchersScopeButtons.forEach((button) => {
+    const active = button.dataset.launcherScope === scope;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  resetTerminalLauncherEditor();
+  renderTerminalLaunchersList();
+}
+
+// 打开快捷命令管理弹窗，并行加载全局与当前项目空间的快捷命令列表。
+// 输入：无；输出：加载完成后的 Promise。
+async function openTerminalLaunchersModal() {
+  if (!activeSpace) return;
+  if (!isTerminalLaunchersSupported()) {
+    setTerminalStatus('快捷命令暂仅支持 macOS 和 Linux。');
+    return;
+  }
+  terminalLaunchersModal.hidden = false;
+  terminalLauncherEntries = { global: [], space: [] };
+  terminalLauncherScope = 'global';
+  terminalLaunchersScopeButtons.forEach((button) => {
+    const active = button.dataset.launcherScope === 'global';
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  resetTerminalLauncherEditor();
+  renderTerminalLaunchersList();
+  const [globalResult, spaceResult] = await Promise.all([
+    fetchTerminalLaunchers('global'),
+    fetchTerminalLaunchers('space'),
+  ]);
+  if (terminalLaunchersModal.hidden) return;
+  terminalLauncherEntries.global = globalResult.launchers;
+  terminalLauncherEntries.space = spaceResult.launchers;
+  if (!globalResult.ok) setTerminalLauncherStatus(globalResult.message);
+  renderTerminalLaunchersList();
+  terminalLauncherNameInput.focus();
+}
+
+// 关闭快捷命令管理弹窗并清理临时编辑状态。
+// 输入：无；输出：无。
+function closeTerminalLaunchersModal() {
+  terminalLaunchersModal.hidden = true;
+  terminalLauncherBusy = false;
+  terminalLauncherSaveButton.disabled = false;
+  resetTerminalLauncherEditor();
+}
+
+// 保存快捷命令编辑表单，成功后刷新列表并清空编辑区。
+// 输入：submit 事件；输出：无。
+async function saveTerminalLauncherFromForm(event) {
+  event.preventDefault();
+  if (terminalLauncherBusy) return;
+  const name = terminalLauncherNameInput.value.trim();
+  const script = terminalLauncherScriptInput.value;
+  if (!name) {
+    setTerminalLauncherStatus('请输入终端名称。');
+    terminalLauncherNameInput.focus();
+    return;
+  }
+  if (!script.trim()) {
+    setTerminalLauncherStatus('请输入 Shell 脚本。');
+    terminalLauncherScriptInput.focus();
+    return;
+  }
+  const scope = terminalLauncherScope;
+  const spaceDirectoryName = scope === 'space' ? activeSpace?.directoryName : undefined;
+  terminalLauncherBusy = true;
+  terminalLauncherSaveButton.disabled = true;
+  try {
+    const result = await window.whyWeave?.saveTerminalLauncher?.({
+      scope,
+      spaceDirectoryName,
+      launcher: {
+        ...(terminalLauncherEditingId ? { id: terminalLauncherEditingId } : {}),
+        name,
+        script,
+      },
+    });
+    if (!result?.ok) {
+      setTerminalLauncherStatus(result?.message || '保存快捷命令失败，请重试。');
+      return;
+    }
+    terminalLauncherEntries[scope] = Array.isArray(result.launchers) ? result.launchers : [];
+    resetTerminalLauncherEditor();
+    renderTerminalLaunchersList();
+    setTerminalLauncherStatus('快捷命令已保存。', { success: true });
+  } catch {
+    setTerminalLauncherStatus('保存快捷命令失败，请重试。');
+  } finally {
+    terminalLauncherBusy = false;
+    terminalLauncherSaveButton.disabled = false;
+  }
+}
+
+// 删除指定快捷命令，成功后从当前作用域列表移除对应条目。
+// 输入：id 快捷命令标识；输出：无。
+async function deleteTerminalLauncherById(id) {
+  if (terminalLauncherBusy) return;
+  const scope = terminalLauncherScope;
+  const spaceDirectoryName = scope === 'space' ? activeSpace?.directoryName : undefined;
+  terminalLauncherBusy = true;
+  try {
+    const result = await window.whyWeave?.deleteTerminalLauncher?.({
+      scope,
+      spaceDirectoryName,
+      id,
+    });
+    if (!result?.ok) {
+      setTerminalLauncherStatus(result?.message || '删除快捷命令失败，请重试。');
+      return;
+    }
+    terminalLauncherEntries[scope] = Array.isArray(result.launchers) ? result.launchers : [];
+    if (terminalLauncherEditingId === id) resetTerminalLauncherEditor();
+    renderTerminalLaunchersList();
+    setTerminalLauncherStatus('快捷命令已删除。', { success: true });
+  } catch {
+    setTerminalLauncherStatus('删除快捷命令失败，请重试。');
+  } finally {
+    terminalLauncherBusy = false;
+  }
+}
+
 // 展开终端面板：没有会话时默认打开第一个项目根目录，已有会话时聚焦当前激活标签。
 // 输入：无；输出：无。
 async function openWorkspaceTerminal() {
@@ -4894,11 +5455,11 @@ async function openWorkspaceTerminal() {
 async function restartWorkspaceTerminal() {
   const current = getActiveTerminalSession();
   if (!current || !activeSpace) return;
-  const { repositoryIndex, spaceDirectoryName } = current;
+  const { repositoryIndex, spaceDirectoryName, quickCommand } = current;
   disposeTerminalSession(current.id, { silent: true });
   if (!activeSpace || activeSpace.directoryName !== spaceDirectoryName) return;
   setTerminalStatus('');
-  await createWorkspaceTerminal(repositoryIndex);
+  await createWorkspaceTerminal(repositoryIndex, { quickCommand });
   scheduleTerminalFit();
   getActiveTerminalSession()?.terminal.focus();
 }
@@ -4915,6 +5476,7 @@ function hideWorkspaceTerminal() {
 // 在切换项目空间或返回欢迎页时销毁全部终端会话并收起面板。
 // 输入：无；输出：无。
 function resetWorkspaceTerminal() {
+  if (!terminalLaunchersModal.hidden) closeTerminalLaunchersModal();
   disposeAllWorkspaceTerminalSessions();
   hideWorkspaceTerminal();
 }
@@ -4986,7 +5548,12 @@ function endTerminalResize(event) {
 // 输入：无；输出：无。
 function storeActiveReaderScroll() {
   const tab = getActiveReaderTab();
-  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  if (!tab) return;
+  if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
+    tab.previewScrollTop = Math.max(0, Math.round(Number(readerMarkdownPreview.scrollTop) || 0));
+    return;
+  }
+  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
   const scroll = getReaderScrollState();
   tab.scrollTop = scroll.scrollTop;
   tab.scrollLeft = scroll.scrollLeft;
@@ -5022,9 +5589,20 @@ function getReaderScrollState() {
 // 输入：position { scrollTop, scrollLeft }；输出：无。
 function applyReaderScrollPosition(position) {
   const tab = getActiveReaderTab();
-  if (!tab || !monacoEditor || monacoEditor.getModel() !== tab.model) return;
+  if (!tab) return;
   const scrollTop = Math.max(0, Number(position?.scrollTop) || 0);
   const scrollLeft = Math.max(0, Number(position?.scrollLeft) || 0);
+  if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
+    tab.previewScrollTop = Math.round(scrollTop);
+    const applyPreview = () => {
+      if (activeReaderTabKey !== tab.key || tab.mode !== 'preview') return;
+      readerMarkdownPreview.scrollTop = scrollTop;
+    };
+    applyPreview();
+    requestAnimationFrame(applyPreview);
+    return;
+  }
+  if (!monacoEditor || monacoEditor.getModel() !== tab.model) return;
   tab.scrollTop = Math.round(scrollTop);
   tab.scrollLeft = Math.round(scrollLeft);
   const apply = () => {
@@ -5042,6 +5620,21 @@ function applyReaderScrollPosition(position) {
   requestAnimationFrame(apply);
 }
 
+// 生成标签当前显示模式下的滚动快照：预览模式只保存纵向位置，源码模式保留横纵偏移。
+// 输入：tab 阅读器标签；输出：{ scrollTop, scrollLeft }。
+function getReaderTabScrollSnapshot(tab) {
+  if (isMarkdownReaderTab(tab) && tab.mode === 'preview') {
+    return {
+      scrollTop: Math.max(0, Math.round(Number(tab.previewScrollTop) || 0)),
+      scrollLeft: 0,
+    };
+  }
+  return {
+    scrollTop: Math.max(0, Math.round(Number(tab.scrollTop) || 0)),
+    scrollLeft: Math.max(0, Math.round(Number(tab.scrollLeft) || 0)),
+  };
+}
+
 // 根据当前空间、工作区页面、变更详情与阅读器标签状态生成待持久化的页面位置快照。
 // 输入：无；输出：符合 navigation-state 结构的对象。
 function buildNavigationStateSnapshot() {
@@ -5054,17 +5647,21 @@ function buildNavigationStateSnapshot() {
     let reader = previous.reader || null;
     if (activeTab) {
       storeActiveReaderScroll();
-      const tabs = openReaderTabs.map((tab) => ({
-        repositoryIndex: tab.repositoryIndex,
-        relativePath: tab.entry.path,
-        scrollTop: Math.max(0, Math.round(Number(tab.scrollTop) || 0)),
-        scrollLeft: Math.max(0, Math.round(Number(tab.scrollLeft) || 0)),
-      }));
+      const tabs = openReaderTabs.map((tab) => {
+        const scroll = getReaderTabScrollSnapshot(tab);
+        return {
+          repositoryIndex: tab.repositoryIndex,
+          relativePath: tab.entry.path,
+          scrollTop: scroll.scrollTop,
+          scrollLeft: scroll.scrollLeft,
+        };
+      });
+      const activeScroll = getReaderTabScrollSnapshot(activeTab);
       reader = {
         repositoryIndex: activeTab.repositoryIndex,
         relativePath: activeTab.entry.path,
-        scrollTop: Math.max(0, Math.round(Number(activeTab.scrollTop) || 0)),
-        scrollLeft: Math.max(0, Math.round(Number(activeTab.scrollLeft) || 0)),
+        scrollTop: activeScroll.scrollTop,
+        scrollLeft: activeScroll.scrollLeft,
         tabs,
       };
     } else if (activeWorkspaceView === 'reader') {
@@ -5186,17 +5783,29 @@ async function restoreSpaceViewLocation(space, restoreToken) {
     const opened = await openReaderFile(savedTab.repositoryIndex, entry);
     if (restoreToken !== navigationRestoreToken || activeSpace !== space) return;
     if (!opened) continue;
-    opened.scrollTop = Math.max(0, Math.round(Number(savedTab.scrollTop) || 0));
-    opened.scrollLeft = Math.max(0, Math.round(Number(savedTab.scrollLeft) || 0));
+    const savedScrollTop = Math.max(0, Math.round(Number(savedTab.scrollTop) || 0));
+    const savedScrollLeft = Math.max(0, Math.round(Number(savedTab.scrollLeft) || 0));
+    if (isMarkdownReaderTab(opened) && opened.mode === 'preview') {
+      opened.previewScrollTop = savedScrollTop;
+    } else {
+      opened.scrollTop = savedScrollTop;
+      opened.scrollLeft = savedScrollLeft;
+    }
     if (activeReaderTabKey === opened.key) {
-      applyReaderScrollPosition({ scrollTop: opened.scrollTop, scrollLeft: opened.scrollLeft });
+      applyReaderScrollPosition({ scrollTop: savedScrollTop, scrollLeft: savedScrollLeft });
     }
   }
   const activeKey = getReaderTabKey(reader.repositoryIndex, reader.relativePath);
   const activeTab = openReaderTabs.find((tab) => tab.key === activeKey);
   if (!activeTab) return;
-  activeTab.scrollTop = Math.max(0, Math.round(Number(reader.scrollTop) || 0));
-  activeTab.scrollLeft = Math.max(0, Math.round(Number(reader.scrollLeft) || 0));
+  const restoredScrollTop = Math.max(0, Math.round(Number(reader.scrollTop) || 0));
+  const restoredScrollLeft = Math.max(0, Math.round(Number(reader.scrollLeft) || 0));
+  if (isMarkdownReaderTab(activeTab) && activeTab.mode === 'preview') {
+    activeTab.previewScrollTop = restoredScrollTop;
+  } else {
+    activeTab.scrollTop = restoredScrollTop;
+    activeTab.scrollLeft = restoredScrollLeft;
+  }
   activateReaderTab(activeKey);
   applyReaderScrollPosition(reader);
 }
@@ -5488,6 +6097,171 @@ function restartApplicationForLanguage() {
   window.whyWeave.relaunchApp();
 }
 
+// 校验主题偏好，返回 light、dark 或 system，非法值回退跟随系统。
+// 输入：value 待校验偏好；输出：规范化后的主题偏好。
+function normalizeThemePreferenceValue(value) {
+  return ['light', 'dark', 'system'].includes(value) ? value : 'system';
+}
+
+// 返回当前系统外观对应的浅色或深色主题。
+// 输入：无；输出：'light' 或 'dark'。
+function resolveSystemTheme() {
+  return systemThemeQuery?.matches ? 'dark' : 'light';
+}
+
+// 返回与当前生效主题匹配的 Monaco 编辑器主题名称。
+// 输入：无；输出：'vs-dark' 或 'vs'。
+function getMonacoTheme() {
+  return effectiveTheme === 'dark' ? 'vs-dark' : 'vs';
+}
+
+// 返回与当前生效主题匹配的 xterm 终端配色。
+// 输入：无；输出：xterm 终端主题对象。
+function getTerminalTheme() {
+  if (effectiveTheme === 'dark') {
+    return {
+      background: '#161c24',
+      foreground: '#e6ecf4',
+      cursor: '#6397eb',
+      cursorAccent: '#161c24',
+      selectionBackground: 'rgba(99, 151, 235, 0.28)',
+      black: '#222d3b',
+      red: '#f0928b',
+      green: '#7fc79d',
+      yellow: '#d9b36c',
+      blue: '#7caff5',
+      magenta: '#c0a9e8',
+      cyan: '#86c7d5',
+      white: '#b4c2d3',
+      brightBlack: '#6f7d8e',
+      brightRed: '#f5aaa4',
+      brightGreen: '#9ed7b5',
+      brightYellow: '#e5c584',
+      brightBlue: '#92bdf8',
+      brightMagenta: '#d3c0f2',
+      brightCyan: '#a1d4de',
+      brightWhite: '#e6ecf4',
+    };
+  }
+  return {
+    background: '#fbfcfe',
+    foreground: '#263242',
+    cursor: '#3977d5',
+    cursorAccent: '#fbfcfe',
+    selectionBackground: 'rgba(57, 119, 213, 0.18)',
+    black: '#222d3b',
+    red: '#bf5a54',
+    green: '#3b855b',
+    yellow: '#98762c',
+    blue: '#3977d5',
+    magenta: '#8653a0',
+    cyan: '#2f7b8a',
+    white: '#7f8c9b',
+    brightBlack: '#8d99a7',
+    brightRed: '#d06b65',
+    brightGreen: '#4b9b6d',
+    brightYellow: '#b08c3f',
+    brightBlue: '#5a92e0',
+    brightMagenta: '#9c69b5',
+    brightCyan: '#4593a3',
+    brightWhite: '#4d5b6b',
+  };
+}
+
+// 同步 Monaco 编辑器、xterm 终端和界面主题设置的单选状态。
+// 输入：syncInputs 是否同步设置面板单选；输出：无。
+function syncThemeDependentSurfaces(syncInputs = false) {
+  if (window.monaco?.editor?.setTheme) {
+    window.monaco.editor.setTheme(getMonacoTheme());
+  }
+  for (const session of terminalSessions) {
+    if (session?.terminal?.options) {
+      session.terminal.options.theme = getTerminalTheme();
+    }
+  }
+  if (syncInputs) {
+    themePreferenceInputs.forEach((input) => {
+      input.checked = input.value === themePreference;
+    });
+  }
+}
+
+// 将主题偏好与生效主题应用到根节点，并同步依赖主题的编辑器与终端。
+// 输入：preference 主题偏好、effectiveOverride 主进程解析的生效主题；输出：无。
+function applyThemePreference(preference, effectiveOverride) {
+  themePreference = normalizeThemePreferenceValue(preference);
+  const resolved = effectiveOverride === 'light' || effectiveOverride === 'dark'
+    ? effectiveOverride
+    : themePreference === 'system'
+      ? resolveSystemTheme()
+      : themePreference;
+  effectiveTheme = resolved;
+  const root = document.documentElement;
+  root.dataset.themePreference = themePreference;
+  root.dataset.theme = effectiveTheme;
+  root.style.colorScheme = effectiveTheme;
+  syncThemeDependentSurfaces(true);
+}
+
+function showThemeSettingsStatus(message, isError = false) {
+  themeSettingsStatus.textContent = message;
+  themeSettingsStatus.classList.toggle('is-error', isError);
+  themeSettingsStatus.hidden = !message;
+}
+
+function renderThemeSettingsSelection() {
+  themePreferenceInputs.forEach((input) => {
+    input.checked = input.value === themePreference;
+  });
+}
+
+// 加载主题设置面板；读取失败时保留当前界面主题并显示错误提示。
+// 输入：无；输出：加载完成后的 Promise。
+async function loadThemeSettingsPanel() {
+  themeSettingsSaving = false;
+  showThemeSettingsStatus('');
+  themePreferenceInputs.forEach((input) => { input.disabled = true; });
+  try {
+    const result = await window.whyWeave.getThemeSettings();
+    if (!result?.ok) {
+      renderThemeSettingsSelection();
+      showThemeSettingsStatus(result?.message || '读取主题设置失败，请重试。', true);
+      return;
+    }
+    applyThemePreference(result.preference, result.effectiveTheme);
+  } catch {
+    renderThemeSettingsSelection();
+    showThemeSettingsStatus('读取主题设置失败，请重试。', true);
+  } finally {
+    themePreferenceInputs.forEach((input) => { input.disabled = false; });
+  }
+}
+
+// 保存主题偏好并立即应用；失败时恢复原选择并显示错误提示。
+// 输入：preference 'light'、'dark' 或 'system'；输出：保存完成后的 Promise。
+async function saveThemePreference(preference) {
+  if (themeSettingsSaving) return;
+  themeSettingsSaving = true;
+  themePreferenceInputs.forEach((input) => { input.disabled = true; });
+  showThemeSettingsStatus('正在保存主题设置…');
+  try {
+    const result = await window.whyWeave.saveThemePreference(preference);
+    if (!result?.ok) {
+      renderThemeSettingsSelection();
+      showThemeSettingsStatus(result?.message || '保存主题设置失败，请重试。', true);
+      return;
+    }
+    applyThemePreference(result.preference, result.effectiveTheme);
+    showThemeSettingsStatus('主题设置已保存。');
+  } catch {
+    renderThemeSettingsSelection();
+    showThemeSettingsStatus('保存主题设置失败，请重试。', true);
+  } finally {
+    themeSettingsSaving = false;
+    themePreferenceInputs.forEach((input) => { input.disabled = false; });
+  }
+}
+
 function showLlmSettingsStatus(message, isError = false) {
   llmSettingsStatus.textContent = message;
   llmSettingsStatus.classList.toggle('is-error', isError);
@@ -5547,9 +6321,9 @@ async function loadLlmSettingsPanel() {
 }
 
 // 切换设置弹窗内的分类标签与面板，并加载对应配置数据。
-// 输入：分类标识 'ai'、'hook' 或 'language'；输出：加载完成后的 Promise。
+// 输入：分类标识 'ai'、'hook'、'appearance'、'language' 或 'shortcuts'；输出：加载完成后的 Promise。
 async function activateSettingsSection(section) {
-  const next = ['ai', 'hook', 'language', 'shortcuts'].includes(section) ? section : 'ai';
+  const next = ['ai', 'hook', 'appearance', 'language', 'shortcuts'].includes(section) ? section : 'ai';
   settingsNavItems.forEach((item) => {
     const active = item.dataset.settingsSection === next;
     item.classList.toggle('active', active);
@@ -5557,12 +6331,15 @@ async function activateSettingsSection(section) {
   });
   settingsPanelAi.hidden = next !== 'ai';
   settingsPanelHook.hidden = next !== 'hook';
+  settingsPanelAppearance.hidden = next !== 'appearance';
   settingsPanelLanguage.hidden = next !== 'language';
   settingsPanelShortcuts.hidden = next !== 'shortcuts';
   if (next === 'ai') {
     await loadLlmSettingsPanel();
   } else if (next === 'hook') {
     await loadHookSettingsPanel();
+  } else if (next === 'appearance') {
+    await loadThemeSettingsPanel();
   } else if (next === 'language') {
     await loadLanguageSettingsPanel();
   } else {
@@ -5571,9 +6348,9 @@ async function activateSettingsSection(section) {
 }
 
 // 打开设置弹窗并定位到指定分类。
-// 输入：可选分类标识 'ai'、'hook' 或 'language'，默认 'ai'；输出：完整加载后的 Promise。
+// 输入：可选分类标识 'ai'、'hook'、'appearance'、'language' 或 'shortcuts'，默认 'ai'；输出：完整加载后的 Promise。
 async function openSettingsModal(section = 'ai') {
-  const next = ['ai', 'hook', 'language', 'shortcuts'].includes(section) ? section : 'ai';
+  const next = ['ai', 'hook', 'appearance', 'language', 'shortcuts'].includes(section) ? section : 'ai';
   settingsModal.hidden = false;
   settingsNavItems.find((item) => item.dataset.settingsSection === next)?.focus();
   await activateSettingsSection(next);
@@ -5897,6 +6674,13 @@ backToWelcome.addEventListener('click', showWelcomeView);
 spaceSearchInput.addEventListener('input', renderAllSpaces);
 closeAllSpacesButton.addEventListener('click', closeAllSpacesView);
 closeAllSpacesFooterButton.addEventListener('click', closeAllSpacesView);
+window.whyWeave?.onOpenSpaceRequest?.((payload) => {
+  const directoryName = typeof payload?.directoryName === 'string'
+    ? payload.directoryName
+    : '';
+  if (!directoryName) return;
+  void openSpace(directoryName);
+});
 hookToastOpen.addEventListener('click', () => {
   void openSettingsModal('hook');
 });
@@ -5933,6 +6717,12 @@ llmClearKeyInput.addEventListener('change', () => {
   llmApiKeyInput.disabled = llmClearKeyInput.checked;
   if (llmClearKeyInput.checked) llmApiKeyInput.value = '';
 });
+themePreferenceInputs.forEach((input) => {
+  input.addEventListener('change', () => {
+    if (input.checked) void saveThemePreference(input.value);
+  });
+});
+themeSettingsClose.addEventListener('click', closeSettingsModal);
 languagePreferenceInputs.forEach((input) => {
   input.addEventListener('change', () => {
     if (input.checked) void saveLanguagePreference(input.value);
@@ -6157,6 +6947,31 @@ readerSymbolMenu.addEventListener('click', (event) => {
   }
 });
 
+readerTreeMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-tree-action]');
+  if (!button || button.disabled) return;
+  void handleReaderTreeMenuAction(button.dataset.treeAction);
+});
+
+readerTree.addEventListener('contextmenu', (event) => {
+  const row = event.target instanceof Element ? event.target.closest('.reader-tree-row') : null;
+  if (!row || !readerTree.contains(row)) {
+    hideReaderTreeMenu();
+    return;
+  }
+  const repositoryIndex = Number(row.dataset.repositoryIndex);
+  const relativePath = row.dataset.treePath || '';
+  if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0) return;
+  const absolutePath = getReaderAbsolutePath(repositoryIndex, relativePath);
+  if (!absolutePath) return;
+  openReaderTreeMenu(event, {
+    repositoryIndex,
+    relativePath,
+    absolutePath,
+    name: getReaderTreeEntryName(repositoryIndex, relativePath),
+  });
+});
+
 readerIndexCancel.addEventListener('click', () => {
   void cancelReaderIndexForActiveTab();
 });
@@ -6195,6 +7010,7 @@ readerEditorHost.addEventListener('contextmenu', (event) => {
 document.addEventListener('click', (event) => {
   if (!readerTabMenu.hidden && !readerTabMenu.contains(event.target)) hideReaderTabMenu();
   if (!readerSymbolMenu.hidden && !readerSymbolMenu.contains(event.target)) hideReaderSymbolMenu();
+  if (!readerTreeMenu.hidden && !readerTreeMenu.contains(event.target)) hideReaderTreeMenu();
   if (
     !readerIndexPanel.hidden
     && !readerIndexPanel.contains(event.target)
@@ -6216,23 +7032,57 @@ document.addEventListener('contextmenu', (event) => {
   ) {
     hideReaderSymbolMenu();
   }
+  if (
+    !readerTreeMenu.hidden
+    && !readerTreeMenu.contains(event.target)
+    && !event.target.closest('.reader-tree-row')
+  ) {
+    hideReaderTreeMenu();
+  }
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideReaderTabMenu();
     hideReaderSymbolMenu();
+    hideReaderTreeMenu();
     if (!readerIndexPanel.hidden) resetReaderReferencesPanel();
   }
 });
 
 readerTabs.addEventListener('scroll', hideReaderTabMenu);
+readerTree.addEventListener('scroll', hideReaderTreeMenu);
 window.addEventListener('resize', () => {
   hideReaderTabMenu();
   hideReaderSymbolMenu();
+  hideReaderTreeMenu();
 });
 readerRevealButton.addEventListener('click', () => {
   void revealActiveReaderFile();
+});
+
+// 点击 Markdown 预览/源码按钮时切换当前 Markdown 标签的显示模式。
+readerMarkdownMode.addEventListener('click', (event) => {
+  const button = event.target instanceof Element ? event.target.closest('[data-reader-mode]') : null;
+  if (!button) return;
+  setReaderTabMode(button.dataset.readerMode);
+});
+
+// 滚动 Markdown 预览时记录位置并防抖保存页面导航状态。
+readerMarkdownPreview.addEventListener('scroll', () => {
+  storeActiveReaderScroll();
+  scheduleNavigationStateSave();
+});
+
+// 拦截预览内链接点击，只允许通过系统浏览器打开 HTTP(S) 与 mailto 地址，避免页面跳转离开应用。
+readerMarkdownPreview.addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  event.preventDefault();
+  const href = link.getAttribute('href') || '';
+  if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+    void window.whyWeave?.openExternal?.(href);
+  }
 });
 
 // 图标栏提示浮层：固定定位即时显示，避免原生 title 的延迟和容器裁切。
@@ -6281,7 +7131,31 @@ workspaceTerminalClose.addEventListener('click', hideWorkspaceTerminal);
 workspaceTerminalRestart.addEventListener('click', () => {
   void restartWorkspaceTerminal();
 });
-workspaceTerminalNew.addEventListener('click', toggleTerminalProjectMenu);
+workspaceTerminalNew.addEventListener('click', () => {
+  void toggleTerminalProjectMenu();
+});
+terminalLaunchersClose.addEventListener('click', closeTerminalLaunchersModal);
+terminalLaunchersModal.addEventListener('click', (event) => {
+  if (event.target === terminalLaunchersModal) closeTerminalLaunchersModal();
+});
+terminalLaunchersScopeButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    setTerminalLauncherScope(button.dataset.launcherScope);
+  });
+});
+terminalLaunchersNew.addEventListener('click', () => {
+  resetTerminalLauncherEditor();
+  renderTerminalLaunchersList();
+  terminalLauncherNameInput.focus();
+});
+terminalLauncherResetButton.addEventListener('click', () => {
+  resetTerminalLauncherEditor();
+  renderTerminalLaunchersList();
+  terminalLauncherNameInput.focus();
+});
+terminalLaunchersForm.addEventListener('submit', (event) => {
+  void saveTerminalLauncherFromForm(event);
+});
 document.addEventListener('click', (event) => {
   if (workspaceTerminalMenu.hidden) return;
   if (workspaceTerminalMenu.contains(event.target) || workspaceTerminalNew.contains(event.target)) {
@@ -6290,7 +7164,14 @@ document.addEventListener('click', (event) => {
   closeTerminalProjectMenu();
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || workspaceTerminalMenu.hidden) return;
+  if (event.key !== 'Escape') return;
+  if (!terminalLaunchersModal.hidden) {
+    event.preventDefault();
+    closeTerminalLaunchersModal();
+    workspaceTerminalNew.focus();
+    return;
+  }
+  if (workspaceTerminalMenu.hidden) return;
   closeTerminalProjectMenu();
   workspaceTerminalNew.focus();
 });
@@ -6339,6 +7220,11 @@ if (typeof window.whyWeave.onInferenceUpdated === 'function') {
   });
 }
 
+applyThemePreference(themePreference, effectiveTheme);
+systemThemeQuery?.addEventListener?.('change', () => {
+  if (themePreference !== 'system') return;
+  applyThemePreference('system', resolveSystemTheme());
+});
 renderRepositories();
 renderShortcutSettingsUi();
 void loadShortcutSettings({ silent: true });

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, screen, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, screen, dialog, ipcMain, nativeTheme, shell, clipboard } = require('electron');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
@@ -12,12 +12,26 @@ const { listRecordViews, markRecordViewed } = require('./record-views');
 const { getRepositoryDiffOverview, readRepositoryDiffFile } = require('./project-diff');
 const { readNavigationState, saveNavigationState } = require('./navigation-state');
 const {
+  RECENT_SPACES_VERSION,
+  MAX_RECENT_SPACES,
+  readRecentSpacesState,
+  saveRecentSpacesState,
+  addRecentSpaceDirectoryName,
+  removeRecentSpaceDirectoryName,
+} = require('./recent-spaces');
+const {
   readLanguageState,
   saveLanguageState,
   normalizeLanguagePreference,
   resolveDefaultLanguage,
   resolveEffectiveLanguage,
 } = require('./language');
+const {
+  readThemeState,
+  saveThemeState,
+  normalizeThemePreference,
+  resolveEffectiveTheme,
+} = require('./appearance/dist/main/theme-settings');
 const { translate } = require('./i18n');
 const {
   getInferenceState,
@@ -34,6 +48,7 @@ const {
 const { IndexService } = require('./code-index/service');
 const { createIndexHandlers } = require('./code-index/ipc');
 const { registerTerminalIpc, disposeAllTerminals } = require('./terminal/service');
+const { registerTerminalLaunchersIpc } = require('./terminal/launchers');
 const { createIntentRuntime } = require('./intent/dist/main/bootstrap');
 const { LegacyProviderAdapter, loadLegacyProviderModule } = require('./intent/dist/main/provider/legacy-adapter');
 const { searchWorkspaceRepositories, normalizeSearchQuery } = require('./search/dist/main/repo-search');
@@ -49,6 +64,9 @@ const APP_ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
 
 let currentLanguage = 'en';
+let currentThemePreference = 'system';
+let recentSpaceDirectoryNames = [];
+let recentSpacesSaveQueue = Promise.resolve();
 
 function getSystemLocales() {
   const preferred = typeof app.getPreferredSystemLanguages === 'function'
@@ -79,6 +97,92 @@ async function loadCurrentLanguage() {
   const info = buildLanguageInfo(state.preference);
   currentLanguage = info.nextLanguage;
   return state;
+}
+
+// 根据主题偏好与系统外观计算设置面板和启动参数所需的主题信息。
+// 输入：preference 主题偏好；输出：{ preference, effectiveTheme }。
+function buildThemeInfo(preference) {
+  const normalizedPreference = normalizeThemePreference(preference) || 'system';
+  const systemTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  const effectiveTheme = resolveEffectiveTheme(normalizedPreference, systemTheme);
+  return { preference: normalizedPreference, effectiveTheme };
+}
+
+// 启动时读取主题偏好并同步系统原生主题来源，供窗口和首屏脚本使用。
+// 输入：无；输出：已保存的主题状态对象。
+async function loadCurrentTheme() {
+  const state = await readThemeState(app.getPath('userData'));
+  currentThemePreference = state.preference;
+  nativeTheme.themeSource = state.preference;
+  return state;
+}
+
+// 启动时合并已保存的最近空间顺序与当前可用空间，供原生菜单展示。
+// 输入：无；输出：无。
+async function loadRecentSpaces() {
+  const state = await readRecentSpacesState(app.getPath('userData'));
+  const listing = await listProjectSpaces();
+  if (!listing?.ok) {
+    recentSpaceDirectoryNames = state.directoryNames;
+    return;
+  }
+  const available = listing.spaces
+    .map((space) => space.directoryName)
+    .filter((directoryName) => typeof directoryName === 'string');
+  const availableSet = new Set(available);
+  const recentExisting = state.directoryNames.filter((name) => availableSet.has(name));
+  const recentSet = new Set(recentExisting);
+  const merged = [
+    ...recentExisting,
+    ...available.filter((name) => !recentSet.has(name)),
+  ].slice(0, MAX_RECENT_SPACES);
+  recentSpaceDirectoryNames = merged;
+  const changed = merged.length !== state.directoryNames.length
+    || merged.some((name, index) => name !== state.directoryNames[index]);
+  if (changed) await persistRecentSpaces().catch(() => {});
+}
+
+// 按调用顺序串行保存最近空间顺序，避免连续打开时写入互相覆盖。
+// 输入：无；输出：保存结果 Promise。
+function persistRecentSpaces() {
+  const snapshot = {
+    version: RECENT_SPACES_VERSION,
+    directoryNames: [...recentSpaceDirectoryNames],
+  };
+  recentSpacesSaveQueue = recentSpacesSaveQueue
+    .catch(() => {})
+    .then(() => saveRecentSpacesState(app.getPath('userData'), snapshot));
+  return recentSpacesSaveQueue;
+}
+
+// 记录最近打开的项目空间，变化时同步刷新原生菜单并持久化。
+// 输入：directoryName 项目空间目录名；输出：完成后的 Promise。
+async function rememberRecentSpace(directoryName) {
+  const previous = recentSpaceDirectoryNames;
+  const next = addRecentSpaceDirectoryName(
+    { version: RECENT_SPACES_VERSION, directoryNames: previous },
+    directoryName,
+  ).directoryNames;
+  const changed = next.length !== previous.length
+    || next.some((item, index) => item !== previous[index]);
+  if (!changed) return;
+  recentSpaceDirectoryNames = next;
+  if (process.platform === 'darwin') installApplicationMenu();
+  await persistRecentSpaces().catch(() => {});
+}
+
+// 从最近列表移除指定项目空间，变化时刷新菜单并持久化。
+// 输入：directoryName 项目空间目录名；输出：完成后的 Promise。
+async function forgetRecentSpace(directoryName) {
+  const previous = recentSpaceDirectoryNames;
+  const next = removeRecentSpaceDirectoryName(
+    { version: RECENT_SPACES_VERSION, directoryNames: previous },
+    directoryName,
+  ).directoryNames;
+  if (next.length === previous.length) return;
+  recentSpaceDirectoryNames = next;
+  if (process.platform === 'darwin') installApplicationMenu();
+  await persistRecentSpaces().catch(() => {});
 }
 
 const execFileAsync = promisify(execFile);
@@ -603,6 +707,30 @@ async function readReaderFile(payload) {
   }
 }
 
+// 在系统文件管理器中打开文件所在文件夹或目录本身；文件使用定位高亮展示。
+// 输入：payload { spaceDirectoryName, repositoryIndex, relativePath }；输出：{ ok } 或错误信息。
+async function openReaderTargetInFolder(payload) {
+  const resolved = await resolveReaderTarget(
+    payload?.spaceDirectoryName,
+    payload?.repositoryIndex,
+    payload?.relativePath ?? '',
+  );
+  if (!resolved.ok) return resolved;
+  try {
+    const stat = await fsPromises.stat(resolved.targetPath);
+    if (stat.isDirectory()) {
+      const error = await shell.openPath(resolved.targetPath);
+      if (error) return { ok: false, message: `无法打开文件夹：${error}` };
+      return { ok: true };
+    }
+    if (!stat.isFile()) return { ok: false, message: '该路径不是文件或目录。' };
+    shell.showItemInFolder(resolved.targetPath);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: `无法打开文件夹：${error.message}` };
+  }
+}
+
 // 移除项目空间：先弹出原生确认框，确认后删除 spaces 下的空间目录；不触碰其中的代码仓库。
 async function removeProjectSpace(event, directoryName, name) {
   if (!isSafeSpaceDirectoryName(directoryName)) {
@@ -638,6 +766,7 @@ async function removeProjectSpace(event, directoryName, name) {
 
   try {
     await fsPromises.rm(spaceDirectory, { recursive: true, force: false });
+    await forgetRecentSpace(directoryName).catch(() => {});
     return { ok: true };
   } catch (error) {
     return { ok: false, message: `无法移除项目空间：${error.message}` };
@@ -984,10 +1113,29 @@ registerTerminalIpc({
   isSafeSpaceDirectoryName,
 });
 
+registerTerminalLaunchersIpc({
+  ipcMain,
+  platform: process.platform,
+  getUserDataDirectory: () => app.getPath('userData'),
+  getSpacesDirectory,
+  isSafeSpaceDirectoryName,
+});
+
 ipcMain.handle('spaces:pick-repository', pickGitRepository);
 ipcMain.handle('spaces:create', (_event, payload) => createProjectSpace(payload));
-ipcMain.handle('spaces:list', () => listProjectSpaces());
-ipcMain.handle('spaces:open', (_event, directoryName) => openProjectSpace(directoryName));
+ipcMain.handle('spaces:list', async () => {
+  const result = await listProjectSpaces();
+  if (!result.ok) return result;
+  const available = new Set(result.spaces.map((space) => space.directoryName));
+  const recentDirectoryNames = recentSpaceDirectoryNames
+    .filter((directoryName) => available.has(directoryName));
+  return { ...result, recentDirectoryNames };
+});
+ipcMain.handle('spaces:open', async (_event, directoryName) => {
+  const result = await openProjectSpace(directoryName);
+  if (result.ok) await rememberRecentSpace(directoryName).catch(() => {});
+  return result;
+});
 ipcMain.handle('navigation:get', async () => ({
   ok: true,
   state: await readNavigationState(app.getPath('userData')),
@@ -1030,6 +1178,44 @@ ipcMain.handle('search:workspace', async (_event, payload) => {
   }
 });
 
+ipcMain.handle('app:open-external', async (_event, rawUrl) => {
+  if (typeof rawUrl !== 'string' || rawUrl.length > 4096) {
+    return { ok: false, message: '链接地址无效。' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, message: '链接地址无效。' };
+  }
+  if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
+    return { ok: false, message: '不支持打开该类型的链接。' };
+  }
+  try {
+    await shell.openExternal(parsed.toString());
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: `打开链接失败：${error.message}` };
+  }
+});
+
+ipcMain.handle('settings:theme:get', async () => {
+  const state = await readThemeState(app.getPath('userData'));
+  currentThemePreference = state.preference;
+  return { ok: true, ...buildThemeInfo(state.preference) };
+});
+ipcMain.handle('settings:theme:set', async (_event, preference) => {
+  const normalized = normalizeThemePreference(preference);
+  if (!normalized) return { ok: false, message: mainT('主题设置无效。') };
+  const saved = await saveThemeState(app.getPath('userData'), {
+    version: 1,
+    preference: normalized,
+  });
+  if (!saved.ok) return { ok: false, message: mainT('保存主题设置失败，请重试。') };
+  currentThemePreference = saved.state.preference;
+  nativeTheme.themeSource = saved.state.preference;
+  return { ok: true, ...buildThemeInfo(saved.state.preference) };
+});
 ipcMain.handle('settings:language:get', async () => {
   const state = await readLanguageState(app.getPath('userData'));
   return {
@@ -1062,6 +1248,18 @@ ipcMain.handle('spaces:remove', (event, payload) => (
 ));
 ipcMain.handle('reader:list-directory', (_event, payload) => listReaderDirectory(payload));
 ipcMain.handle('reader:read-file', (_event, payload) => readReaderFile(payload));
+ipcMain.handle('reader:open-in-folder', (_event, payload) => openReaderTargetInFolder(payload));
+ipcMain.handle('app:copy-text', (_event, text) => {
+  if (typeof text !== 'string' || text.length > 32768) {
+    return { ok: false, message: '复制内容无效。' };
+  }
+  try {
+    clipboard.writeText(text);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: `复制失败：${error.message}` };
+  }
+});
 ipcMain.handle('changes:list', (_event, directoryName) => listSpaceChanges(directoryName));
 ipcMain.handle('changes:code', (_event, request) => readChangeCode(request));
 ipcMain.handle('changes:confirm-note', (_event, payload) => (
@@ -1079,6 +1277,52 @@ const MIN_WINDOW_SIZE = { width: 960, height: 640 };
 const WINDOW_MARGIN = 48;
 
 let windowStateSaveTimer = null;
+
+// 向目标窗口发送打开项目空间请求；页面仍在加载时延后到加载完成再发送。
+// 输入：window 目标窗口、directoryName 项目空间目录名；输出：无。
+function sendOpenSpaceRequest(window, directoryName) {
+  if (window.isDestroyed()) return;
+  const send = () => {
+    if (!window.isDestroyed()) {
+      window.webContents.send('space:open', { directoryName });
+    }
+  };
+  if (window.webContents.isLoadingMainFrame()) {
+    window.webContents.once('did-finish-load', send);
+  } else {
+    send();
+  }
+}
+
+// 在聚焦窗口打开最近项目空间；没有窗口时新建窗口并在加载后打开。
+// 输入：directoryName 项目空间目录名；输出：无。
+function openSpaceInWindow(directoryName) {
+  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
+  const target = BrowserWindow.getFocusedWindow() || windows[0];
+  if (target) {
+    focusDockWindow(target);
+    sendOpenSpaceRequest(target, directoryName);
+    return;
+  }
+  const created = createWindow({ openWelcome: true });
+  created.webContents.once('did-finish-load', () => {
+    if (!created.isDestroyed()) {
+      created.webContents.send('space:open', { directoryName });
+    }
+  });
+}
+
+// 生成“最近打开”子菜单项；没有记录时返回禁用占位项。
+// 输入：无；输出：菜单项数组。
+function buildRecentSpaceMenuItems() {
+  if (recentSpaceDirectoryNames.length === 0) {
+    return [{ label: mainT('暂无最近打开'), enabled: false }];
+  }
+  return recentSpaceDirectoryNames.map((directoryName) => ({
+    label: directoryName,
+    click: () => openSpaceInWindow(directoryName),
+  }));
+}
 
 function installApplicationMenu() {
   if (process.platform !== 'darwin') return;
@@ -1116,10 +1360,9 @@ function installApplicationMenu() {
           accelerator: 'CmdOrCtrl+N',
           click: () => createWindow({ openWelcome: true }),
         },
-        { label: mainT('打开…'), accelerator: 'CmdOrCtrl+O' },
         {
           label: mainT('最近打开'),
-          submenu: [{ label: mainT('暂无最近打开'), enabled: false }],
+          submenu: buildRecentSpaceMenuItems(),
         },
         { type: 'separator' },
         { role: 'close', label: mainT('关闭窗口') },
@@ -1327,10 +1570,13 @@ function updateDockMenu() {
 function createWindow(options = {}) {
   const openWelcome = options.openWelcome === true;
   const initialState = getInitialWindowState();
+  const themeInfo = buildThemeInfo(currentThemePreference);
+  const backgroundColor = themeInfo.effectiveTheme === 'dark' ? '#0e1319' : '#f7f8fa';
   const windowOptions = {
     ...initialState.bounds,
     title: '',
     icon: APP_ICON_PATH,
+    backgroundColor,
     minWidth: Math.min(MIN_WINDOW_SIZE.width, initialState.bounds.width),
     minHeight: Math.min(MIN_WINDOW_SIZE.height, initialState.bounds.height),
     center: initialState.center,
@@ -1356,6 +1602,7 @@ function createWindow(options = {}) {
       minWidth: Math.min(640, width),
       minHeight: Math.min(480, height),
       center: true,
+      backgroundColor,
       webPreferences: windowOptions.webPreferences,
     });
   }
@@ -1373,7 +1620,11 @@ function createWindow(options = {}) {
   window.on('page-title-updated', () => updateDockMenu());
   window.on('closed', () => updateDockMenu());
 
-  const query = { lang: currentLanguage };
+  const query = {
+    lang: currentLanguage,
+    theme: buildThemeInfo(currentThemePreference).effectiveTheme,
+    themePreference: currentThemePreference,
+  };
   if (openWelcome) query.startup = 'welcome';
   void window.loadFile(path.join(__dirname, 'index.html'), { query });
   updateDockMenu();
@@ -1384,6 +1635,8 @@ app.whenReady().then(async () => {
   registerHookOnboardingIpc();
   getIntentRuntime();
   await loadCurrentLanguage();
+  await loadCurrentTheme();
+  await loadRecentSpaces();
   const dockIconPath = process.platform === 'darwin' && fs.existsSync(APP_DOCK_ICON_PATH)
     ? APP_DOCK_ICON_PATH
     : APP_ICON_PATH;

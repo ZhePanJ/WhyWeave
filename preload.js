@@ -6,8 +6,15 @@ contextBridge.exposeInMainWorld('whyWeave', {
   createSpace: (space) => ipcRenderer.invoke('spaces:create', space),
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
   openSpace: (directoryName) => ipcRenderer.invoke('spaces:open', directoryName),
+  onOpenSpaceRequest: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('space:open', listener);
+    return () => ipcRenderer.removeListener('space:open', listener);
+  },
   getNavigationState: () => ipcRenderer.invoke('navigation:get'),
   saveNavigationState: (payload) => ipcRenderer.send('navigation:save', payload),
+  getThemeSettings: () => ipcRenderer.invoke('settings:theme:get'),
+  saveThemePreference: (preference) => ipcRenderer.invoke('settings:theme:set', preference),
   getLanguageSettings: () => ipcRenderer.invoke('settings:language:get'),
   saveLanguagePreference: (preference) => ipcRenderer.invoke('settings:language:set', preference),
   getShortcutSettings: () => ipcRenderer.invoke('settings:shortcuts:get'),
@@ -16,6 +23,9 @@ contextBridge.exposeInMainWorld('whyWeave', {
   removeSpace: (space) => ipcRenderer.invoke('spaces:remove', space),
   listDirectory: (payload) => ipcRenderer.invoke('reader:list-directory', payload),
   readFile: (payload) => ipcRenderer.invoke('reader:read-file', payload),
+  openReaderInFolder: (payload) => ipcRenderer.invoke('reader:open-in-folder', payload),
+  copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   searchWorkspace: (payload) => ipcRenderer.invoke('search:workspace', payload),
   listChangeRecords: (directoryName) => ipcRenderer.invoke('changes:list', directoryName),
   readChangeCode: (request) => ipcRenderer.invoke('changes:code', request),
@@ -68,6 +78,9 @@ contextBridge.exposeInMainWorld('whyWeave', {
   getIndexCallHierarchy: (payload) => ipcRenderer.invoke('index:call-hierarchy', payload),
   getIndexDependencies: (payload) => ipcRenderer.invoke('index:dependencies', payload),
   findIndexSymbols: (payload) => ipcRenderer.invoke('index:symbols', payload),
+  listTerminalLaunchers: (payload) => ipcRenderer.invoke('terminal:launchers:list', payload),
+  saveTerminalLauncher: (payload) => ipcRenderer.invoke('terminal:launchers:save', payload),
+  deleteTerminalLauncher: (payload) => ipcRenderer.invoke('terminal:launchers:delete', payload),
   createTerminal: (payload) => ipcRenderer.invoke('terminal:create', payload),
   writeTerminal: (payload) => ipcRenderer.send('terminal:write', payload),
   resizeTerminal: (payload) => ipcRenderer.send('terminal:resize', payload),
