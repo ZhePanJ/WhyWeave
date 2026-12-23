@@ -5378,6 +5378,43 @@ function getWorkspaceTerminalTabSessions() {
   return [...visibleSessions, ...hiddenSessions];
 }
 
+// 创建单个终端标签元素，包含名称、关闭按钮与右键菜单，并绑定自定义激活回调。
+// 输入：session 终端会话对象、options { active, onActivate }；输出：标签 DOM 元素。
+function createWorkspaceTerminalTabElement(session, options = {}) {
+  const tabActive = Boolean(options.active);
+  const tabLabel = session.repositoryName || '终端';
+  const tab = document.createElement('div');
+  tab.className = 'workspace-terminal-tab';
+  tab.classList.toggle('active', tabActive);
+  tab.classList.toggle('is-exited', Boolean(session.exited));
+  const label = document.createElement('button');
+  label.type = 'button';
+  label.className = 'workspace-terminal-tab-label';
+  label.setAttribute('role', 'tab');
+  label.setAttribute('aria-selected', tabActive ? 'true' : 'false');
+  label.textContent = tabLabel;
+  label.title = [tabLabel, session.cwd, session.shell]
+    .filter(Boolean)
+    .join(' · ') || label.textContent;
+  label.addEventListener('click', () => {
+    if (typeof options.onActivate === 'function') options.onActivate();
+    else activateTerminalSession(session.id);
+  });
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'workspace-terminal-tab-close';
+  close.textContent = '×';
+  close.title = '关闭终端';
+  close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
+  close.addEventListener('click', (event) => {
+    event.stopPropagation();
+    void requestCloseTerminalSession(session.id);
+  });
+  tab.append(label, close);
+  tab.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, session.id));
+  return tab;
+}
+
 // 重新渲染终端标签栏，每个会话显示为独立标签；分屏时顶部标签改由按窗格分列的窗格标签栏显示。
 // 输入：无，读取 terminalSessions 与 activeTerminalId；输出：无。
 function renderWorkspaceTerminalTabs() {
@@ -5385,39 +5422,13 @@ function renderWorkspaceTerminalTabs() {
   if (terminalSplitEnabled && terminalPaneSessionIds.length > 1) return;
   for (const session of getWorkspaceTerminalTabSessions()) {
     if (!session) continue;
-    const tabActive = session.id === activeTerminalId;
-    const tabLabel = session.repositoryName || '终端';
-    const tab = document.createElement('div');
-    tab.className = 'workspace-terminal-tab';
-    tab.classList.toggle('active', tabActive);
-    tab.classList.toggle('is-exited', Boolean(session.exited));
-    const label = document.createElement('button');
-    label.type = 'button';
-    label.className = 'workspace-terminal-tab-label';
-    label.setAttribute('role', 'tab');
-    label.setAttribute('aria-selected', tabActive ? 'true' : 'false');
-    label.textContent = tabLabel;
-    label.title = [tabLabel, session.cwd, session.shell]
-      .filter(Boolean)
-      .join(' · ') || label.textContent;
-    label.addEventListener('click', () => activateTerminalSession(session.id));
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'workspace-terminal-tab-close';
-    close.textContent = '×';
-    close.title = '关闭终端';
-    close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
-    close.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void requestCloseTerminalSession(session.id);
-    });
-    tab.append(label, close);
-    tab.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, session.id));
-    workspaceTerminalTabs.append(tab);
+    workspaceTerminalTabs.append(createWorkspaceTerminalTabElement(session, {
+      active: session.id === activeTerminalId,
+    }));
   }
 }
 
-// 在分屏顶部按窗格列渲染标签，各列与下方窗格等宽并由竖线分隔，标签跟随所在窗格。
+// 在分屏顶部按窗格列渲染标签，各列与下方窗格等宽并由竖线分隔，其余未显示会话追加在末列保持可切换。
 // 输入：无，读取 terminalPaneSessionIds、terminalSessions 与 terminalActivePaneIndex；输出：无。
 function renderWorkspaceTerminalPaneTabs() {
   workspaceTerminalPaneTabs.replaceChildren();
@@ -5428,42 +5439,30 @@ function renderWorkspaceTerminalPaneTabs() {
     return;
   }
   workspaceTerminalPaneTabs.style.gridTemplateColumns = `repeat(${terminalPaneSessionIds.length}, minmax(0, 1fr))`;
+  const visibleIds = new Set(terminalPaneSessionIds);
+  const hiddenSessions = terminalSessions.filter((session) => !visibleIds.has(session.id));
   terminalPaneSessionIds.forEach((sessionId, paneIndex) => {
     const column = document.createElement('div');
     column.className = 'workspace-terminal-pane-tabs-column';
     const session = terminalSessions.find((item) => item.id === sessionId);
     if (session) {
-      const tabActive = paneIndex === terminalActivePaneIndex;
-      const tab = document.createElement('div');
-      tab.className = 'workspace-terminal-tab workspace-terminal-pane-tab';
-      tab.classList.toggle('active', tabActive);
-      tab.classList.toggle('is-exited', session.exited);
-      const label = document.createElement('button');
-      label.type = 'button';
-      label.className = 'workspace-terminal-tab-label';
-      label.setAttribute('role', 'tab');
-      label.setAttribute('aria-selected', tabActive ? 'true' : 'false');
-      label.textContent = session.repositoryName || '终端';
-      label.title = [session.repositoryName, session.cwd, session.shell]
-        .filter(Boolean)
-        .join(' · ') || label.textContent;
-      label.addEventListener('click', () => {
-        focusTerminalPane(paneIndex);
-        session.terminal.focus();
+      const tab = createWorkspaceTerminalTabElement(session, {
+        active: paneIndex === terminalActivePaneIndex,
+        onActivate: () => {
+          focusTerminalPane(paneIndex);
+          session.terminal.focus();
+        },
       });
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'workspace-terminal-tab-close';
-      close.textContent = '×';
-      close.title = '关闭终端';
-      close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
-      close.addEventListener('click', (event) => {
-        event.stopPropagation();
-        void requestCloseTerminalSession(session.id);
-      });
-      tab.append(label, close);
-      tab.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, session.id));
+      tab.classList.add('workspace-terminal-pane-tab');
       column.append(tab);
+    }
+    if (paneIndex === terminalPaneSessionIds.length - 1 && hiddenSessions.length > 0) {
+      const extraTabs = document.createElement('div');
+      extraTabs.className = 'workspace-terminal-pane-extra-tabs';
+      for (const hiddenSession of hiddenSessions) {
+        extraTabs.append(createWorkspaceTerminalTabElement(hiddenSession, { active: false }));
+      }
+      column.append(extraTabs);
     }
     workspaceTerminalPaneTabs.append(column);
   });
@@ -6326,7 +6325,7 @@ function disableTerminalSplit() {
   if (active && !workspaceTerminal.hidden) active.terminal.focus();
 }
 
-// 参考 VS Code 向右分屏：在目标终端所在窗格右侧插入新窗格并新建独立终端会话，沿用来源终端的显示名称。
+// 参考 VS Code 向右分屏：在目标终端所在窗格右侧插入新窗格并新建独立终端会话，使用新终端默认名称。
 // 输入：sessionId 可见窗格中的终端会话标识；输出：无。
 async function splitTerminalTabRight(sessionId) {
   hideTerminalTabMenu();
@@ -6340,10 +6339,7 @@ async function splitTerminalTabRight(sessionId) {
   workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
   applyTerminalHeight();
   const insertPaneIndex = sourcePaneIndex + 1;
-  await createWorkspaceTerminal(clicked.repositoryIndex, {
-    insertPaneIndex,
-    displayName: clicked.repositoryName,
-  });
+  await createWorkspaceTerminal(clicked.repositoryIndex, { insertPaneIndex });
   if (activeSpace !== space || !terminalSplitEnabled) return;
   scheduleTerminalFit();
   getActiveTerminalSession()?.terminal.focus();

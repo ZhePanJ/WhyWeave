@@ -717,6 +717,17 @@ h1 {
   border-left: 1px solid var(--border-default);
 }
 
+.workspace-terminal-pane-extra-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  padding-left: 6px;
+  border-left: 1px solid var(--border-subtle);
+}
+
 .workspace-terminal-tab {
   flex: 0 1 auto;
   min-width: 0;
