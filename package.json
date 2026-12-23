@@ -85,6 +85,7 @@
       "code-index/**",
       "node_modules/node-pty/**"
     ],
+    "npmRebuild": false,
     "extraResources": [
       {
         "from": "hook/release",

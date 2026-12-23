@@ -191,6 +191,7 @@ const hookSetupLater = document.getElementById('hook-setup-later');
 const settingsModal = document.getElementById('settings-modal');
 const settingsModalClose = document.getElementById('settings-modal-close');
 const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
+const settingsContent = document.querySelector('.settings-content');
 const settingsPanelAi = document.getElementById('settings-panel-ai');
 const settingsPanelHook = document.getElementById('settings-panel-hook');
 const settingsPanelLanguage = document.getElementById('settings-panel-language');
@@ -209,6 +210,10 @@ const languageSettingsStatus = document.getElementById('language-settings-status
 const languageSettingsClose = document.getElementById('language-settings-close');
 const languageSettingsRestart = document.getElementById('language-settings-restart');
 const llmSettingsForm = document.getElementById('llm-settings-form');
+const llmProfileSelect = document.getElementById('llm-profile-select');
+const llmProfileNameInput = document.getElementById('llm-profile-name');
+const llmProfileNewButton = document.getElementById('llm-profile-new');
+const llmProfileDeleteButton = document.getElementById('llm-profile-delete');
 const llmBaseUrlInput = document.getElementById('llm-base-url');
 const llmModelInput = document.getElementById('llm-model');
 const llmApiKeyInput = document.getElementById('llm-api-key');
@@ -337,6 +342,10 @@ let readerSymbolMenuDeclaration = null;
 let detectedHookTools = [];
 let llmSettingsConfig = null;
 let llmSettingsDefaults = null;
+let llmSettingsProfiles = [];
+let llmSettingsActiveProfileId = null;
+let llmSettingsEditingProfileId = null;
+let llmSettingsCreatingProfile = false;
 let llmSettingsSaving = false;
 let llmSettingsTesting = false;
 let llmSettingsTestToken = 0;
@@ -5551,11 +5560,95 @@ function syncTerminalPaneHeader(session) {
   session.paneCwd.title = session.cwd || '';
 }
 
-// 判断当前平台是否支持终端快捷命令，目前仅 macOS 与 Linux 支持。
+// 向主进程终端日志写入界面侧诊断事件，发送失败时忽略。
+// 输入：event 事件名与 details 附加信息；输出：无。
+function logTerminalUiEvent(event, details = {}) {
+  try {
+    window.whyWeave?.logTerminalEvent?.(event, details);
+  } catch {
+    // 日志发送失败不影响界面。
+  }
+}
+
+// 启动渲染进程心跳，检测主线程卡顿并记录焦点与可见性变化，便于与窗口切换时间线对照。
+// 输入：无；输出：无。
+function startRendererHeartbeatMonitor() {
+  const intervalMs = 1000;
+  const lagThresholdMs = 150;
+  const summaryIntervalMs = 30000;
+  let lastBeatAt = performance.now();
+  let summaryStartedAt = Date.now();
+  let maxDriftMs = 0;
+  let lagEvents = 0;
+  const readFocused = () => {
+    try {
+      return document.hasFocus();
+    } catch {
+      return null;
+    }
+  };
+  setInterval(() => {
+    const now = performance.now();
+    const elapsedMs = now - lastBeatAt;
+    lastBeatAt = now;
+    const driftMs = Math.round(Math.max(0, elapsedMs - intervalMs));
+    if (driftMs > maxDriftMs) maxDriftMs = driftMs;
+    if (document.visibilityState === 'visible' && driftMs >= lagThresholdMs) {
+      lagEvents += 1;
+      logTerminalUiEvent('ui-renderer-heartbeat-lag', {
+        driftMs,
+        elapsedMs: Math.round(elapsedMs),
+        intervalMs,
+        thresholdMs: lagThresholdMs,
+        visibility: document.visibilityState,
+        focused: readFocused(),
+      });
+    }
+    const nowMs = Date.now();
+    if (nowMs - summaryStartedAt >= summaryIntervalMs) {
+      logTerminalUiEvent('ui-renderer-heartbeat', {
+        intervalMs,
+        maxDriftMs,
+        lagEvents,
+        visibility: document.visibilityState,
+        focused: readFocused(),
+      });
+      summaryStartedAt = nowMs;
+      maxDriftMs = 0;
+      lagEvents = 0;
+    }
+  }, intervalMs);
+  document.addEventListener('visibilitychange', () => {
+    lastBeatAt = performance.now();
+    logTerminalUiEvent('ui-visibility-change', {
+      visibility: document.visibilityState,
+      focused: readFocused(),
+    });
+  });
+  window.addEventListener('focus', () => {
+    logTerminalUiEvent('ui-window-focus', {
+      visibility: document.visibilityState,
+      focused: readFocused(),
+    });
+  });
+  window.addEventListener('blur', () => {
+    logTerminalUiEvent('ui-window-blur', {
+      visibility: document.visibilityState,
+      focused: readFocused(),
+    });
+  });
+  logTerminalUiEvent('ui-renderer-heartbeat-start', {
+    intervalMs,
+    lagThresholdMs,
+    summaryIntervalMs,
+  });
+}
+
+// 判断当前平台是否支持终端快捷命令，支持 macOS、Linux 与 Windows。
 // 输入：无；输出：布尔值。
 function isTerminalLaunchersSupported() {
   const platform = window.whyWeave?.platform;
-  return platform === 'darwin' || platform === 'linux';
+  return platform === 'darwin' || platform === 'linux' || platform === 'win32';
 }
 
 // 从主进程读取指定作用域的终端快捷命令列表，失败时返回空列表与错误提示。
@@ -5635,7 +5728,7 @@ function renderTerminalProjectMenu(menuState = {}) {
   if (!menuState.quickCommandsSupported) {
     const note = document.createElement('div');
     note.className = 'workspace-terminal-menu-note';
-    note.textContent = '快捷命令暂仅支持 macOS 和 Linux。';
+    note.textContent = '当前平台不支持终端快捷命令。';
     workspaceTerminalMenu.append(note);
     return;
   }
@@ -5888,7 +5981,7 @@ function disposeAllWorkspaceTerminalSessions() {
   setTerminalStatus('');
 }
 
-// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令、指定显示名称，并插入或替换指定窗格。
+// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令、指定显示名称，并插入或替换指定窗格；分屏时未指定窗格默认替换最左侧窗格。
 // 输入：repositoryIndex 项目仓库索引，options.quickCommand 快捷命令 { name, script }，options.displayName 显示名称，options.insertPaneIndex 插入窗格索引，options.paneIndex 替换窗格索引；输出：会话对象，失败时返回 null。
 async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   const space = activeSpace;
@@ -5945,6 +6038,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     fontSize: 13,
     lineHeight: 1.35,
     scrollback: 5000,
+    minimumContrastRatio: 4.5,
     theme: getTerminalTheme(),
   });
   const fitAddon = new window.FitAddon.FitAddon();
@@ -5965,6 +6059,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     ready: false,
     pending: true,
     exited: false,
+    firstDataLogged: false,
     quickCommand,
   };
   terminalSessions.push(session);
@@ -5978,9 +6073,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     terminalActivePaneIndex = insertIndex;
     activeTerminalId = sessionId;
   } else if (terminalSplitEnabled && terminalPaneSessionIds.length > 0) {
-    const requestedIndex = Number.isInteger(options.paneIndex)
-      ? options.paneIndex
-      : terminalActivePaneIndex;
+    const requestedIndex = Number.isInteger(options.paneIndex) ? options.paneIndex : 0;
     const targetIndex = Math.min(
       Math.max(0, requestedIndex),
       terminalPaneSessionIds.length - 1,
@@ -6016,6 +6109,13 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     window.whyWeave.resizeTerminal({ id: sessionId, cols, rows });
   });
   let result;
+  logTerminalUiEvent('ui-terminal-create-request', {
+    sessionId,
+    repositoryIndex,
+    quickCommandName: quickCommand?.name || null,
+    cols: terminal.cols,
+    rows: terminal.rows,
+  });
   try {
     result = await window.whyWeave.createTerminal({
       sessionId,
@@ -6025,9 +6125,18 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
       rows: terminal.rows,
       ...(quickCommand ? { quickCommand } : {}),
     });
-  } catch {
+  } catch (error) {
     result = { ok: false, message: '启动终端失败，请重试。' };
+    logTerminalUiEvent('ui-terminal-create-error', {
+      sessionId,
+      message: String(error?.message || error || ''),
+    });
   }
+  logTerminalUiEvent('ui-terminal-create-response', {
+    sessionId,
+    ok: Boolean(result?.ok),
+    message: result?.message || null,
+  });
   if (!terminalSessions.includes(session)) {
     if (result?.ok) {
       try {
@@ -6060,6 +6169,11 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   if (Number.isInteger(result.repositoryIndex) && result.repositoryIndex >= 0) {
     session.repositoryIndex = result.repositoryIndex;
   }
+  logTerminalUiEvent('ui-terminal-ready', {
+    sessionId,
+    shell: session.shell,
+    cwd: session.cwd,
+  });
   syncWorkspaceTerminalUi();
   try {
     window.whyWeave.resizeTerminal({ id: sessionId, cols: terminal.cols, rows: terminal.rows });
@@ -6089,9 +6203,14 @@ async function openTerminalForProject(repositoryIndex) {
 async function openTerminalForQuickCommand(launcher) {
   if (!activeSpace || !launcher || typeof launcher.script !== 'string') return;
   if (!isTerminalLaunchersSupported()) {
-    setTerminalStatus('快捷命令暂仅支持 macOS 和 Linux。');
+    setTerminalStatus('当前平台不支持终端快捷命令。');
     return;
   }
+  logTerminalUiEvent('ui-quick-command-open', {
+    name: launcher.name,
+    scriptLength: launcher.script.length,
+    platform: window.whyWeave?.platform || null,
+  });
   workspaceTerminal.hidden = false;
   workspaceTerminalToggle.classList.add('active');
   workspaceTerminalToggle.setAttribute('aria-pressed', 'true');
@@ -6198,7 +6317,7 @@ function setTerminalLauncherScope(scope) {
 async function openTerminalLaunchersModal() {
   if (!activeSpace) return;
   if (!isTerminalLaunchersSupported()) {
-    setTerminalStatus('快捷命令暂仅支持 macOS 和 Linux。');
+    setTerminalStatus('当前平台不支持终端快捷命令。');
     return;
   }
   terminalLaunchersModal.hidden = false;
@@ -6245,7 +6364,7 @@ async function saveTerminalLauncherFromForm(event) {
     return;
   }
   if (!script.trim()) {
-    setTerminalLauncherStatus('请输入 Shell 脚本。');
+    setTerminalLauncherStatus('请输入脚本。');
     terminalLauncherScriptInput.focus();
     return;
   }
@@ -6424,6 +6543,14 @@ function resetWorkspaceTerminal() {
 function handleTerminalData(payload) {
   const session = terminalSessions.find((item) => item.id === payload?.id);
   if (!session || typeof payload?.data !== 'string') return;
+  if (!session.firstDataLogged) {
+    session.firstDataLogged = true;
+    logTerminalUiEvent('ui-terminal-first-data', {
+      sessionId: session.id,
+      bytes: payload.data.length,
+      pending: session.pending,
+    });
+  }
   session.terminal.write(payload.data);
 }
 
@@ -6432,6 +6559,11 @@ function handleTerminalData(payload) {
 function handleTerminalExit(payload) {
   const session = terminalSessions.find((item) => item.id === payload?.id);
   if (!session) return;
+  logTerminalUiEvent('ui-terminal-exit', {
+    sessionId: session.id,
+    exitCode: payload?.exitCode ?? null,
+    signal: payload?.signal ?? null,
+  });
   session.exited = true;
   session.ready = false;
   session.pending = false;
@@ -7107,8 +7239,8 @@ function getTerminalTheme() {
     blue: '#3977d5',
     magenta: '#8653a0',
     cyan: '#2f7b8a',
-    white: '#7f8c9b',
-    brightBlack: '#8d99a7',
+    white: '#5d6a79',
+    brightBlack: '#5f6b7a',
     brightRed: '#d06b65',
     brightGreen: '#4b9b6d',
     brightYellow: '#b08c3f',
@@ -7222,7 +7354,7 @@ function showLlmSettingsStatus(message, isError = false) {
 // 根据配置来源更新 API Key 输入提示，已保存的密钥始终不回显到界面。
 function updateLlmApiKeyHint(config) {
   const source = config?.apiKeySource || 'none';
-  if (source === 'environment') {
+  if (source === 'environment' || llmSettingsConfig?.apiKeySource === 'environment') {
     llmApiKeyInput.placeholder = '当前使用环境变量中的 API Key';
     llmApiKeyHint.textContent = '当前使用环境变量 WHYWEAVE_INFERENCE_API_KEY，会覆盖这里保存的密钥。';
     return;
@@ -7236,9 +7368,15 @@ function updateLlmApiKeyHint(config) {
   llmApiKeyHint.textContent = '密钥仅保存在本机，不会回传到界面；留空表示保持已保存的密钥。';
 }
 
-// 用生效配置填充设置表单；缺失字段回退到推荐默认值。
+function getLlmEditingProfile() {
+  if (llmSettingsCreatingProfile || !llmSettingsEditingProfileId) return null;
+  return llmSettingsProfiles.find((profile) => profile.id === llmSettingsEditingProfileId) || null;
+}
+
+// 用选中配置填充设置表单；缺失字段回退到推荐默认值，密钥输入始终清空。
 function fillLlmSettingsForm(config, defaults) {
   const merged = { ...(defaults || {}), ...(config || {}) };
+  llmProfileNameInput.value = merged.name || '';
   llmBaseUrlInput.value = merged.baseUrl || '';
   llmModelInput.value = merged.model || '';
   llmTemperatureInput.value = String(merged.temperature ?? 0.2);
@@ -7252,7 +7390,36 @@ function fillLlmSettingsForm(config, defaults) {
   updateLlmApiKeyHint(config);
 }
 
-// 加载 AI 模型配置面板：读取当前生效配置并填充表单，同时使旧的连通性测试结果失效。
+// 渲染配置下拉框与新增选项，并同步切换、删除按钮的可用状态。
+function renderLlmProfileSelect() {
+  llmProfileSelect.textContent = '';
+  for (const profile of llmSettingsProfiles) {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.name} · ${profile.model}`;
+    llmProfileSelect.append(option);
+  }
+  if (llmSettingsCreatingProfile || llmSettingsProfiles.length === 0) {
+    const option = document.createElement('option');
+    option.value = '__new__';
+    option.textContent = llmSettingsProfiles.length === 0 ? '尚未配置（新建配置）' : '新建配置（未保存）';
+    llmProfileSelect.append(option);
+    llmProfileSelect.value = '__new__';
+  } else if (llmSettingsEditingProfileId) {
+    llmProfileSelect.value = llmSettingsEditingProfileId;
+  }
+  updateLlmSettingsBusyState();
+}
+
+// 应用主进程返回的模型配置状态，更新当前生效项、配置列表与提示数据。
+function applyLlmSettingsState(result) {
+  llmSettingsConfig = result.config || {};
+  if (result.defaults) llmSettingsDefaults = result.defaults;
+  llmSettingsProfiles = Array.isArray(result.profiles) ? result.profiles : [];
+  llmSettingsActiveProfileId = result.activeProfileId || result.config?.profileId || null;
+}
+
+// 加载 AI 模型配置面板：读取当前生效配置与全部配置，填充表单并重置旧的连通性测试结果。
 async function loadLlmSettingsPanel() {
   llmSettingsTestToken += 1;
   showLlmSettingsStatus('');
@@ -7263,15 +7430,117 @@ async function loadLlmSettingsPanel() {
       showLlmSettingsStatus(result?.message || '读取模型设置失败。', true);
       return;
     }
-    llmSettingsConfig = result.config || {};
-    llmSettingsDefaults = result.defaults || {};
-    fillLlmSettingsForm(llmSettingsConfig, llmSettingsDefaults);
+    applyLlmSettingsState(result);
+    const active = llmSettingsProfiles.find((profile) => profile.id === llmSettingsActiveProfileId) || null;
+    if (active) {
+      llmSettingsCreatingProfile = false;
+      llmSettingsEditingProfileId = active.id;
+      fillLlmSettingsForm(active, llmSettingsDefaults);
+    } else {
+      llmSettingsCreatingProfile = true;
+      llmSettingsEditingProfileId = null;
+      fillLlmSettingsForm({ name: '' }, llmSettingsDefaults);
+    }
+    renderLlmProfileSelect();
   } catch {
     showLlmSettingsStatus('读取模型设置失败，请重试。', true);
   }
 }
 
-// 切换设置弹窗内的分类标签与面板，并加载对应配置数据。
+// 刷新变更详情可见时的推断状态，使切换或修改生效配置后界面及时更新。
+function refreshVisibleInference() {
+  if (activeChangeRecord && !workspaceChangeDetail.hidden) {
+    void loadInferenceForRecord(activeChangeRecord);
+  }
+}
+
+// 切换当前生效的模型配置：保存选中配置 ID，加载其表单并失效旧的测试结果。
+async function switchLlmProfile() {
+  const profileId = llmProfileSelect.value;
+  if (!profileId || profileId === '__new__' || profileId === llmSettingsEditingProfileId) return;
+  if (llmSettingsSaving || llmSettingsTesting) {
+    renderLlmProfileSelect();
+    return;
+  }
+  llmSettingsSaving = true;
+  llmSettingsTestToken += 1;
+  updateLlmSettingsBusyState();
+  showLlmSettingsStatus('正在切换配置…');
+  try {
+    const result = await window.whyWeave.selectInferenceProfile({ profileId });
+    if (!result?.ok) {
+      renderLlmProfileSelect();
+      showLlmSettingsStatus(result?.message || '切换配置失败。', true);
+      return;
+    }
+    applyLlmSettingsState(result);
+    const active = llmSettingsProfiles.find((profile) => profile.id === llmSettingsActiveProfileId) || null;
+    llmSettingsCreatingProfile = false;
+    llmSettingsEditingProfileId = active?.id || null;
+    fillLlmSettingsForm(active || { name: '' }, llmSettingsDefaults);
+    renderLlmProfileSelect();
+    showLlmSettingsStatus(`已切换到配置“${active?.name || ''}”，后续推断将使用该配置。`);
+    refreshVisibleInference();
+  } catch {
+    renderLlmProfileSelect();
+    showLlmSettingsStatus('切换配置失败，请重试。', true);
+  } finally {
+    llmSettingsSaving = false;
+    updateLlmSettingsBusyState();
+  }
+}
+
+// 进入新增配置模式：清空名称与密钥，其余字段预填推荐默认值，保存后自动生效。
+function startNewLlmProfile() {
+  if (llmSettingsSaving || llmSettingsTesting) return;
+  llmSettingsTestToken += 1;
+  llmSettingsCreatingProfile = true;
+  llmSettingsEditingProfileId = null;
+  fillLlmSettingsForm({ name: '' }, llmSettingsDefaults);
+  renderLlmProfileSelect();
+  showLlmSettingsStatus('正在新增配置，填写完成后点击“保存设置”。');
+  llmProfileNameInput.focus();
+}
+
+// 删除当前正在编辑的配置；确认后若仍有剩余配置则切换到生效配置，否则进入新建模式。
+async function deleteCurrentLlmProfile() {
+  if (llmSettingsSaving || llmSettingsTesting || llmSettingsCreatingProfile || !llmSettingsEditingProfileId) return;
+  const profile = getLlmEditingProfile();
+  if (!profile) return;
+  if (typeof window.confirm === 'function' && !window.confirm(`确定删除模型配置“${profile.name}”吗？`)) return;
+  llmSettingsSaving = true;
+  llmSettingsTestToken += 1;
+  updateLlmSettingsBusyState();
+  showLlmSettingsStatus('正在删除配置…');
+  try {
+    const result = await window.whyWeave.deleteInferenceProfile({ profileId: profile.id });
+    if (!result?.ok) {
+      showLlmSettingsStatus(result?.message || '删除配置失败。', true);
+      return;
+    }
+    applyLlmSettingsState(result);
+    const active = llmSettingsProfiles.find((item) => item.id === llmSettingsActiveProfileId) || null;
+    if (active) {
+      llmSettingsCreatingProfile = false;
+      llmSettingsEditingProfileId = active.id;
+      fillLlmSettingsForm(active, llmSettingsDefaults);
+    } else {
+      llmSettingsCreatingProfile = true;
+      llmSettingsEditingProfileId = null;
+      fillLlmSettingsForm({ name: '' }, llmSettingsDefaults);
+    }
+    renderLlmProfileSelect();
+    showLlmSettingsStatus(`已删除配置“${profile.name}”。`);
+    refreshVisibleInference();
+  } catch {
+    showLlmSettingsStatus('删除配置失败，请重试。', true);
+  } finally {
+    llmSettingsSaving = false;
+    updateLlmSettingsBusyState();
+  }
+}
+
+// 切换设置弹窗内的分类标签与面板、重置内容滚动位置并加载对应配置数据。
 // 输入：分类标识 'ai'、'hook'、'appearance'、'language' 或 'shortcuts'；输出：加载完成后的 Promise。
 async function activateSettingsSection(section) {
   const next = ['ai', 'hook', 'appearance', 'language', 'shortcuts'].includes(section) ? section : 'ai';
@@ -7285,6 +7554,9 @@ async function activateSettingsSection(section) {
   settingsPanelAppearance.hidden = next !== 'appearance';
   settingsPanelLanguage.hidden = next !== 'language';
   settingsPanelShortcuts.hidden = next !== 'shortcuts';
+  if (settingsContent) {
+    settingsContent.scrollTop = 0;
+  }
   if (next === 'ai') {
     await loadLlmSettingsPanel();
   } else if (next === 'hook') {
@@ -7318,12 +7590,15 @@ function closeSettingsModal() {
   settingsModal.hidden = true;
 }
 
-// 根据保存或连通性测试状态统一禁用设置页的保存、测试与重置按钮，避免并发操作。
+// 根据保存、切换或测试状态统一禁用设置页相关控件，避免并发操作。
 function updateLlmSettingsBusyState() {
   const busy = llmSettingsSaving || llmSettingsTesting;
   llmSettingsSave.disabled = busy;
   llmSettingsTest.disabled = busy;
   llmSettingsReset.disabled = busy;
+  llmProfileNewButton.disabled = busy || llmSettingsCreatingProfile;
+  llmProfileDeleteButton.disabled = busy || llmSettingsCreatingProfile || !llmSettingsEditingProfileId;
+  llmProfileSelect.disabled = busy || llmSettingsCreatingProfile;
 }
 
 // 只重置生成参数为推荐默认值，不影响接口地址、模型和已保存密钥。
@@ -7353,7 +7628,12 @@ function collectLlmSettingsPayload() {
   if (!model) return { ok: false, message: '请填写模型 ID。' };
   const apiKey = llmApiKeyInput.value.trim();
   const clearApiKey = llmClearKeyInput.checked;
-  if (!clearApiKey && !apiKey && !llmSettingsConfig?.configured) {
+  const existingProfile = getLlmEditingProfile();
+  const hasEnvKey = llmSettingsConfig?.apiKeySource === 'environment';
+  const hasExistingKey = llmSettingsCreatingProfile
+    ? hasEnvKey
+    : (existingProfile?.configured || hasEnvKey);
+  if (!clearApiKey && !apiKey && !hasExistingKey) {
     return { ok: false, message: '请填写 API Key。' };
   }
   const temperature = Number(llmTemperatureInput.value);
@@ -7371,6 +7651,10 @@ function collectLlmSettingsPayload() {
   return {
     ok: true,
     payload: {
+      ...(llmSettingsCreatingProfile
+        ? { isNewProfile: true }
+        : { profileId: llmSettingsEditingProfileId }),
+      name: llmProfileNameInput.value.trim(),
       baseUrl,
       model,
       apiKey: clearApiKey ? '' : apiKey,
@@ -7384,8 +7668,7 @@ function collectLlmSettingsPayload() {
   };
 }
 
-// 保存模型设置到主进程；成功后刷新设置状态并在变更详情可见时重新读取推断状态。
-// 保存模型设置到主进程；成功后刷新提示与界面状态，并在变更详情可见时重新读取推断。
+// 保存当前模型配置到主进程；新增配置保存后自动成为生效配置，成功后刷新列表并在需要时重读推断。
 async function saveLlmSettings() {
   if (llmSettingsSaving || llmSettingsTesting) return;
   const collected = collectLlmSettingsPayload();
@@ -7402,16 +7685,18 @@ async function saveLlmSettings() {
       showLlmSettingsStatus(result?.message || '保存设置失败。', true);
       return;
     }
-    llmSettingsConfig = result.config || {};
-    if (result.defaults) llmSettingsDefaults = result.defaults;
+    applyLlmSettingsState(result);
+    const active = llmSettingsProfiles.find((profile) => profile.id === llmSettingsActiveProfileId) || null;
+    llmSettingsCreatingProfile = false;
+    llmSettingsEditingProfileId = active?.id || null;
+    renderLlmProfileSelect();
     llmApiKeyInput.value = '';
     llmClearKeyInput.checked = false;
     llmApiKeyInput.disabled = false;
-    updateLlmApiKeyHint(llmSettingsConfig);
+    if (active?.name) llmProfileNameInput.value = active.name;
+    updateLlmApiKeyHint(active || llmSettingsConfig);
     showLlmSettingsStatus('设置已保存。');
-    if (activeChangeRecord && !workspaceChangeDetail.hidden) {
-      void loadInferenceForRecord(activeChangeRecord);
-    }
+    refreshVisibleInference();
   } catch {
     showLlmSettingsStatus('保存设置失败，请重试。', true);
   } finally {
@@ -7653,6 +7938,13 @@ hookSetupLater.addEventListener('click', closeSettingsModal);
 hookSetupInstall.addEventListener('click', () => applyHookSelection(false));
 hookSetupReinstall.addEventListener('click', () => applyHookSelection(true));
 llmSettingsCancel.addEventListener('click', closeSettingsModal);
+llmProfileSelect.addEventListener('change', () => {
+  void switchLlmProfile();
+});
+llmProfileNewButton.addEventListener('click', startNewLlmProfile);
+llmProfileDeleteButton.addEventListener('click', () => {
+  void deleteCurrentLlmProfile();
+});
 llmSettingsSave.addEventListener('click', () => {
   void saveLlmSettings();
 });
@@ -8173,6 +8465,19 @@ if (typeof window.whyWeave.onTerminalData === 'function') {
 if (typeof window.whyWeave.onTerminalExit === 'function') {
   window.whyWeave.onTerminalExit(handleTerminalExit);
 }
+window.addEventListener('error', (event) => {
+  logTerminalUiEvent('ui-window-error', {
+    message: String(event.message || '').slice(0, 500),
+    source: String(event.filename || '').slice(0, 200),
+    line: event.lineno || null,
+    column: event.colno || null,
+  });
+});
+window.addEventListener('unhandledrejection', (event) => {
+  logTerminalUiEvent('ui-unhandledrejection', {
+    message: String(event.reason?.message || event.reason || '').slice(0, 500),
+  });
+});
 window.addEventListener('beforeunload', () => {
   if (!openWelcomeOnStartup || hasEnteredSpaceInWindow) {
     flushNavigationStateSave();
@@ -8219,6 +8524,7 @@ renderShortcutSettingsUi();
 void loadShortcutSettings({ silent: true });
 void initializeNavigationState();
 initializeHookOnboarding();
+startRendererHeartbeatMonitor();
 
 window.addEventListener('resize', scheduleDetailConnectorDraw);
 window.addEventListener('resize', scheduleConversationToggleRefresh);

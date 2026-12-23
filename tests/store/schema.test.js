@@ -58,11 +58,11 @@ function insertSampleFacts(db) {
   return { fileId, scopeId, symbolId, referenceId };
 }
 
-test('openRepositoryDatabase 创建全部表并设置版本 2', (t) => {
+test('openRepositoryDatabase 创建全部表并设置版本 3', (t) => {
   const dbPath = createTempDbPath(t);
   const db = openRepositoryDatabase(dbPath);
   t.after(() => closeDatabase(db));
-  assert.equal(getSchemaVersion(db), 2);
+  assert.equal(getSchemaVersion(db), 3);
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all()
@@ -78,6 +78,14 @@ test('openRepositoryDatabase 创建全部表并设置版本 2', (t) => {
     .all()
     .map((row) => row.name);
   assert.ok(indexes.includes('idx_reference_sites_name'), '缺少引用名称索引');
+  for (const indexName of [
+    'idx_scopes_parent',
+    'idx_symbols_scope',
+    'idx_reference_sites_scope',
+    'idx_reference_bindings_target_file',
+  ]) {
+    assert.ok(indexes.includes(indexName), `缺少外键级联索引 ${indexName}`);
+  }
   const journal = db.prepare('PRAGMA journal_mode').get();
   assert.equal(String(journal.journal_mode).toLowerCase(), 'wal');
   const foreignKeys = db.prepare('PRAGMA foreign_keys').get();

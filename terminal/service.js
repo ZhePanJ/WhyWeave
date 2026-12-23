@@ -7,6 +7,7 @@ const fsPromises = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { writeTerminalLog } = require('./logger');
 
 const execFileAsync = promisify(execFile);
 
@@ -22,14 +23,14 @@ const MAX_QUICK_COMMAND_SCRIPT_LENGTH = 20000;
 
 let ptyModule = null;
 
-// 校验终端快捷命令载荷，当前仅支持 macOS 和 Linux，非法时返回错误信息。
+// 校验终端快捷命令载荷，支持 macOS、Linux 与 Windows，非法时返回错误信息。
 // 输入：rawQuickCommand 快捷命令对象与 platform 平台标识；输出：{ ok, command } 或错误信息。
 function normalizeTerminalQuickCommand(rawQuickCommand, platform = process.platform) {
   if (rawQuickCommand === undefined || rawQuickCommand === null) {
     return { ok: true, command: null };
   }
-  if (platform !== 'darwin' && platform !== 'linux') {
-    return { ok: false, message: '快捷命令暂仅支持 macOS 和 Linux。' };
+  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') {
+    return { ok: false, message: '当前平台不支持终端快捷命令。' };
   }
   if (typeof rawQuickCommand !== 'object' || Array.isArray(rawQuickCommand)) {
     return { ok: false, message: '快捷命令无效。' };
@@ -40,9 +41,37 @@ function normalizeTerminalQuickCommand(rawQuickCommand, platform = process.platf
   }
   const script = typeof rawQuickCommand.script === 'string' ? rawQuickCommand.script.trim() : '';
   if (!script || script.length > MAX_QUICK_COMMAND_SCRIPT_LENGTH || script.includes('\0')) {
-    return { ok: false, message: 'Shell 脚本无效。' };
+    return { ok: false, message: '脚本无效。' };
   }
   return { ok: true, command: { name, script } };
+}
+
+// 返回 POSIX shell 下执行快捷命令脚本的输入文本。
+// 输入：无；输出：带回车换行的 eval 命令字符串。
+function buildQuickCommandInput() {
+  return 'eval "$WHYWEAVE_TERMINAL_SCRIPT"\r';
+}
+
+// 生成终端启动配置：Windows 快捷命令通过 PowerShell 启动参数执行，避免依赖提示符时序的交互输入；其余平台保持启动后写入 eval。
+// 输入：platform 平台标识、shell 终端 shell 信息、quickCommand 快捷命令或 null；输出：{ file, args, sendQuickCommandByInput }。
+function buildTerminalSpawnConfig(platform, shell, quickCommand) {
+  if (quickCommand && platform === 'win32') {
+    return {
+      file: shell.file,
+      args: [
+        ...shell.args,
+        '-NoExit',
+        '-Command',
+        'Invoke-Expression $env:WHYWEAVE_TERMINAL_SCRIPT',
+      ],
+      sendQuickCommandByInput: false,
+    };
+  }
+  return {
+    file: shell.file,
+    args: shell.args,
+    sendQuickCommandByInput: Boolean(quickCommand),
+  };
 }
 
 // 确保 macOS/Linux 下 node-pty 的 spawn-helper 具有执行权限，并返回 node-pty 模块。
@@ -171,6 +200,8 @@ function disposeTerminalSession(id) {
   if (!session) return false;
   sessions.delete(id);
   if (session.quickCommandTimer) clearTimeout(session.quickCommandTimer);
+  if (session.dataWatchdog) clearTimeout(session.dataWatchdog);
+  writeTerminalLog('main', 'terminal-dispose', { sessionId: id, pid: session.pty?.pid ?? null });
   try {
     session.pty.kill();
   } catch {
@@ -213,35 +244,70 @@ function buildTerminalEnv(extraEnv = {}) {
 // 输入：sender、payload { sessionId, spaceDirectoryName, repositoryIndex, cols, rows, quickCommand } 与空间读取依赖；输出：创建结果。
 async function createTerminalSession(sender, payload, dependencies) {
   const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+  const platform = dependencies?.platform || process.platform;
+  const rawQuickCommand = payload?.quickCommand;
+  const quickCommandName = typeof rawQuickCommand?.name === 'string'
+    ? rawQuickCommand.name.slice(0, MAX_QUICK_COMMAND_NAME_LENGTH)
+    : null;
+  const quickCommandScriptLength = typeof rawQuickCommand?.script === 'string'
+    ? rawQuickCommand.script.length
+    : 0;
   if (!isValidSessionId(sessionId)) {
+    writeTerminalLog('main', 'terminal-create-invalid-session', { sessionId });
     return { ok: false, message: '终端会话标识无效。' };
   }
   if (sessions.has(sessionId)) {
+    writeTerminalLog('main', 'terminal-create-duplicate', { sessionId });
     return { ok: false, message: '终端会话已存在，请重试。' };
   }
   const repositoryIndex = payload?.repositoryIndex === undefined ? 0 : payload.repositoryIndex;
+  writeTerminalLog('main', 'terminal-create-start', {
+    sessionId,
+    platform,
+    repositoryIndex,
+    quickCommandName,
+    quickCommandScriptLength,
+    cols: payload?.cols ?? null,
+    rows: payload?.rows ?? null,
+  });
   const resolved = await resolveTerminalWorkingDirectory(
     payload?.spaceDirectoryName,
     repositoryIndex,
     dependencies,
   );
-  if (!resolved.ok) return resolved;
+  if (!resolved.ok) {
+    writeTerminalLog('main', 'terminal-create-failed', {
+      sessionId,
+      stage: 'resolve-directory',
+      message: resolved.message,
+    });
+    return resolved;
+  }
 
   const quickCommandResult = normalizeTerminalQuickCommand(
     payload?.quickCommand,
-    dependencies?.platform,
+    platform,
   );
-  if (!quickCommandResult.ok) return quickCommandResult;
+  if (!quickCommandResult.ok) {
+    writeTerminalLog('main', 'terminal-create-failed', {
+      sessionId,
+      stage: 'normalize-quick-command',
+      message: quickCommandResult.message,
+    });
+    return quickCommandResult;
+  }
   const quickCommand = quickCommandResult.command;
 
-  const shell = resolveTerminalShell();
+  const shell = resolveTerminalShell(platform);
+  const spawnConfig = buildTerminalSpawnConfig(platform, shell, quickCommand);
   const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
   const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
   const extraEnv = quickCommand ? { WHYWEAVE_TERMINAL_SCRIPT: quickCommand.script } : {};
+  const startedAt = Date.now();
   let ptyProcess;
   try {
     const pty = loadNodePty();
-    ptyProcess = pty.spawn(shell.file, shell.args, {
+    ptyProcess = pty.spawn(spawnConfig.file, spawnConfig.args, {
       name: 'xterm-256color',
       cols,
       rows,
@@ -249,6 +315,12 @@ async function createTerminalSession(sender, payload, dependencies) {
       env: buildTerminalEnv(extraEnv),
     });
   } catch (error) {
+    writeTerminalLog('main', 'terminal-spawn-failed', {
+      sessionId,
+      file: spawnConfig.file,
+      args: spawnConfig.args,
+      message: error.message,
+    });
     return { ok: false, message: `无法启动终端：${error.message}` };
   }
 
@@ -258,11 +330,27 @@ async function createTerminalSession(sender, payload, dependencies) {
     pty: ptyProcess,
     sender,
     cwd: resolved.cwd,
+    cols,
+    rows,
     quickCommandTimer: null,
+    dataWatchdog: null,
   };
   sessions.set(sessionId, session);
-  let quickCommandSent = false;
+  writeTerminalLog('main', 'terminal-spawned', {
+    sessionId,
+    pid: ptyProcess.pid,
+    file: spawnConfig.file,
+    args: spawnConfig.args,
+    cwd: resolved.cwd,
+    cols,
+    rows,
+    quickCommandMode: quickCommand
+      ? (spawnConfig.sendQuickCommandByInput ? 'pty-input' : 'startup-args')
+      : 'none',
+  });
+  let quickCommandSent = !spawnConfig.sendQuickCommandByInput;
   let quickCommandDataSeen = false;
+  let firstDataLogged = false;
   const clearQuickCommandTimer = () => {
     if (session.quickCommandTimer !== null) {
       clearTimeout(session.quickCommandTimer);
@@ -273,32 +361,69 @@ async function createTerminalSession(sender, payload, dependencies) {
     clearQuickCommandTimer();
     if (!quickCommand || quickCommandSent || sessions.get(sessionId) !== session) return;
     quickCommandSent = true;
+    writeTerminalLog('main', 'quick-command-sent', { sessionId });
     try {
-      ptyProcess.write('eval "$WHYWEAVE_TERMINAL_SCRIPT"\r');
-    } catch {
+      ptyProcess.write(buildQuickCommandInput());
+    } catch (error) {
+      writeTerminalLog('main', 'quick-command-write-failed', {
+        sessionId,
+        message: error.message,
+      });
       // shell 已退出时忽略写入错误，由退出事件通知界面。
     }
   };
-  const scheduleQuickCommand = (delay) => {
+  const scheduleQuickCommand = (delay, trigger) => {
     if (!quickCommand || quickCommandSent || sessions.get(sessionId) !== session) return;
     clearQuickCommandTimer();
+    writeTerminalLog('main', 'quick-command-scheduled', { sessionId, delayMs: delay, trigger });
     session.quickCommandTimer = setTimeout(sendQuickCommand, delay);
     session.quickCommandTimer.unref?.();
   };
+  session.dataWatchdog = setTimeout(() => {
+    if (sessions.get(sessionId) !== session || firstDataLogged) return;
+    writeTerminalLog('main', 'terminal-no-data-watchdog', {
+      sessionId,
+      pid: ptyProcess.pid,
+      elapsedMs: Date.now() - startedAt,
+      quickCommandSent,
+    });
+  }, 5000);
+  session.dataWatchdog.unref?.();
   ptyProcess.onData((data) => {
     if (sessions.get(sessionId) !== session) return;
+    if (!firstDataLogged) {
+      firstDataLogged = true;
+      clearTimeout(session.dataWatchdog);
+      session.dataWatchdog = null;
+      writeTerminalLog('main', 'terminal-first-data', {
+        sessionId,
+        elapsedMs: Date.now() - startedAt,
+        bytes: data.length,
+      });
+    }
     sendToRenderer(sender, 'terminal:data', { id: sessionId, data });
     if (quickCommand && !quickCommandSent && !quickCommandDataSeen) {
       quickCommandDataSeen = true;
-      scheduleQuickCommand(80);
+      scheduleQuickCommand(80, 'first-data');
     }
   });
   ptyProcess.onExit(({ exitCode, signal }) => {
     clearQuickCommandTimer();
+    clearTimeout(session.dataWatchdog);
+    session.dataWatchdog = null;
+    writeTerminalLog('main', 'terminal-exit', {
+      sessionId,
+      pid: ptyProcess.pid,
+      exitCode,
+      signal,
+      elapsedMs: Date.now() - startedAt,
+      firstDataLogged,
+      quickCommandSent,
+    });
     if (sessions.get(sessionId) === session) sessions.delete(sessionId);
     sendToRenderer(sender, 'terminal:exit', { id: sessionId, exitCode, signal });
   });
-  if (quickCommand) scheduleQuickCommand(800);
+  if (quickCommand) scheduleQuickCommand(800, 'timeout');
   return {
     ok: true,
     id: sessionId,
@@ -398,28 +523,62 @@ function registerTerminalIpc(dependencies) {
   ipcMain.handle('terminal:is-running', async (event, payload) => {
     const session = getOwnedSession(event.sender, payload?.id);
     if (!session) return { ok: true, running: false, supported: true };
+    const startedAt = Date.now();
     const result = await detectSessionRunningProcess(session);
+    writeTerminalLog('main', 'terminal-is-running-check', {
+      sessionId: session.id,
+      running: result.running,
+      supported: result.supported,
+      elapsedMs: Date.now() - startedAt,
+    });
     return { ok: true, ...result };
   });
 
   ipcMain.on('terminal:write', (event, payload) => {
     const session = getOwnedSession(event.sender, payload?.id);
-    if (!session || typeof payload?.data !== 'string') return;
+    if (!session || typeof payload?.data !== 'string') {
+      writeTerminalLog('main', 'terminal-write-ignored', {
+        sessionId: typeof payload?.id === 'string' ? payload.id : null,
+        bytes: typeof payload?.data === 'string' ? payload.data.length : 0,
+      });
+      return;
+    }
     try {
       session.pty.write(payload.data);
-    } catch {
+    } catch (error) {
+      writeTerminalLog('main', 'terminal-write-failed', {
+        sessionId: session.id,
+        message: error.message,
+      });
       // 进程退出瞬间的写入失败忽略，由退出事件通知界面。
     }
   });
 
   ipcMain.on('terminal:resize', (event, payload) => {
     const session = getOwnedSession(event.sender, payload?.id);
-    if (!session) return;
+    if (!session) {
+      writeTerminalLog('main', 'terminal-resize-ignored', {
+        sessionId: typeof payload?.id === 'string' ? payload.id : null,
+      });
+      return;
+    }
     const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
     const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
+    const changed = session.cols !== cols || session.rows !== rows;
     try {
       session.pty.resize(cols, rows);
-    } catch {
+      session.cols = cols;
+      session.rows = rows;
+      if (changed) {
+        writeTerminalLog('main', 'terminal-resize', { sessionId: session.id, cols, rows });
+      }
+    } catch (error) {
+      writeTerminalLog('main', 'terminal-resize-failed', {
+        sessionId: session.id,
+        cols,
+        rows,
+        message: error.message,
+      });
       // 进程已退出时忽略尺寸调整错误。
     }
   });
@@ -427,6 +586,15 @@ function registerTerminalIpc(dependencies) {
   ipcMain.on('terminal:dispose', (event, payload) => {
     const session = getOwnedSession(event.sender, payload?.id);
     if (session) disposeTerminalSession(session.id);
+  });
+
+  ipcMain.on('terminal:log', (_event, payload) => {
+    const event = typeof payload?.event === 'string' ? payload.event.slice(0, 120) : '';
+    if (!event) return;
+    const details = payload?.details && typeof payload.details === 'object' && !Array.isArray(payload.details)
+      ? payload.details
+      : {};
+    writeTerminalLog('renderer', event, details);
   });
 }
 
@@ -442,6 +610,8 @@ module.exports = {
   resolveTerminalShell,
   resolveTerminalWorkingDirectory,
   normalizeTerminalQuickCommand,
+  buildQuickCommandInput,
+  buildTerminalSpawnConfig,
   hasLiveDescendantProcess,
   hasTerminalSessions,
   hasRunningTerminalProcesses,

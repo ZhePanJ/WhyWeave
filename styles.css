@@ -515,6 +515,10 @@ h1 {
   cursor: pointer;
 }
 
+.workspace-rail-button[hidden] {
+  display: none;
+}
+
 .workspace-rail-badge {
   position: absolute;
   top: 3px;
@@ -5634,6 +5638,7 @@ button.workspace-related-record-row:focus-visible {
 
 .settings-dialog {
   width: min(860px, 100%);
+  height: min(720px, calc(100vh - 48px));
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
@@ -5984,7 +5989,8 @@ button.workspace-related-record-row:focus-visible {
 .llm-settings-field input[type="url"],
 .llm-settings-field input[type="text"],
 .llm-settings-field input[type="password"],
-.llm-settings-field input[type="number"] {
+.llm-settings-field input[type="number"],
+.llm-settings-field select {
   width: 100%;
   height: 38px;
   padding: 0 11px;
@@ -5997,7 +6003,29 @@ button.workspace-related-record-row:focus-visible {
   font-weight: 400;
 }
 
-.llm-settings-field input:focus {
+.llm-profile-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.llm-profile-row .llm-settings-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.llm-profile-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.llm-profile-actions .hook-setup-later {
+  white-space: nowrap;
+}
+
+.llm-settings-field input:focus,
+.llm-settings-field select:focus {
   outline: none;
   border-color: var(--focus-ring);
   box-shadow: 0 0 0 3px rgba(var(--focus-rgb), 0.14);
@@ -6312,6 +6340,7 @@ button.workspace-related-record-row:focus-visible {
   }
 
   .settings-dialog {
+    height: min(720px, calc(100vh - 40px));
     max-height: calc(100vh - 40px);
   }
 
@@ -6380,6 +6409,7 @@ button.workspace-related-record-row:focus-visible {
   }
 
   .settings-dialog {
+    height: min(720px, calc(100vh - 24px));
     max-height: calc(100vh - 24px);
   }
 

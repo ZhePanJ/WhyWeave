@@ -122,6 +122,15 @@ const REPOSITORY_MIGRATIONS = [
       'CREATE INDEX IF NOT EXISTS idx_symbols_name_nocase ON symbols(name COLLATE NOCASE)',
     ],
   },
+  {
+    version: 3,
+    statements: [
+      'CREATE INDEX IF NOT EXISTS idx_scopes_parent ON scopes(parent_scope_id)',
+      'CREATE INDEX IF NOT EXISTS idx_symbols_scope ON symbols(scope_id)',
+      'CREATE INDEX IF NOT EXISTS idx_reference_sites_scope ON reference_sites(scope_id)',
+      'CREATE INDEX IF NOT EXISTS idx_reference_bindings_target_file ON reference_bindings(target_file_id)',
+    ],
+  },
 ];
 
 /**

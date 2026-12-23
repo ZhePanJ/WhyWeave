@@ -13,10 +13,10 @@ const MAX_TERMINAL_LAUNCHER_NAME_LENGTH = 60;
 const MAX_TERMINAL_LAUNCHER_SCRIPT_LENGTH = 20000;
 const TERMINAL_LAUNCHER_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 
-// 判断当前平台是否支持终端快捷命令，当前仅支持 macOS 和 Linux。
+// 判断当前平台是否支持终端快捷命令，支持 macOS、Linux 与 Windows。
 // 输入：platform 平台标识；输出：布尔值。
 function isTerminalLauncherSupported(platform = process.platform) {
-  return platform === 'darwin' || platform === 'linux';
+  return platform === 'darwin' || platform === 'linux' || platform === 'win32';
 }
 
 function createEmptyLaunchersState() {
@@ -32,12 +32,12 @@ function normalizeLauncherInput(raw) {
     return { ok: false, message: '终端名称不能超过 60 个字符。' };
   }
   const script = typeof raw?.script === 'string' ? raw.script.trim() : '';
-  if (!script) return { ok: false, message: '请输入 Shell 脚本。' };
+  if (!script) return { ok: false, message: '请输入脚本。' };
   if (script.length > MAX_TERMINAL_LAUNCHER_SCRIPT_LENGTH) {
-    return { ok: false, message: 'Shell 脚本不能超过 20000 个字符。' };
+    return { ok: false, message: '脚本不能超过 20000 个字符。' };
   }
   if (script.includes('\0')) {
-    return { ok: false, message: 'Shell 脚本不能包含空字符。' };
+    return { ok: false, message: '脚本不能包含空字符。' };
   }
   return { ok: true, launcher: { name, script } };
 }
@@ -148,7 +148,7 @@ async function listTerminalLaunchers(dependencies, payload) {
 // 输入：dependencies 依赖集合与 payload { scope, spaceDirectoryName, launcher }；输出：保存结果。
 async function saveTerminalLauncher(dependencies, payload) {
   if (!isTerminalLauncherSupported(dependencies.platform)) {
-    return { ok: false, message: '快捷命令暂仅支持 macOS 和 Linux。' };
+    return { ok: false, message: '当前平台不支持终端快捷命令。' };
   }
   const resolved = resolveLauncherFilePath(dependencies, payload);
   if (!resolved.ok) return resolved;
@@ -196,7 +196,7 @@ async function saveTerminalLauncher(dependencies, payload) {
 // 输入：dependencies 依赖集合与 payload { scope, spaceDirectoryName, id }；输出：{ ok, launchers } 或错误信息。
 async function deleteTerminalLauncher(dependencies, payload) {
   if (!isTerminalLauncherSupported(dependencies.platform)) {
-    return { ok: false, message: '快捷命令暂仅支持 macOS 和 Linux。' };
+    return { ok: false, message: '当前平台不支持终端快捷命令。' };
   }
   const resolved = resolveLauncherFilePath(dependencies, payload);
   if (!resolved.ok) return resolved;

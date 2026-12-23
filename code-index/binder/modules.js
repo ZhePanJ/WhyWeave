@@ -71,7 +71,7 @@ function groupByFile(rows) {
 }
 
 /**
- * 构建模块解析索引：文件路径表、文件符号/引用分组、类型作用域索引与导出缓存。
+ * 构建模块解析索引：文件路径表、导入引用分组、继承引用分组、类型作用域索引与导出缓存。
  * 输入：绑定上下文；输出：模块解析所需的索引对象。
  */
 function buildModuleIndex(context) {
@@ -88,6 +88,26 @@ function buildModuleIndex(context) {
   }
   const symbolsByFile = groupByFile(context.symbols);
   const referencesByFile = groupByFile(context.references);
+  const importsByFile = new Map();
+  const baseRefsByOwner = new Map();
+  for (const reference of context.references) {
+    if (reference.role === 'import') {
+      const fileId = Number(reference.file_id);
+      if (!importsByFile.has(fileId)) {
+        importsByFile.set(fileId, []);
+      }
+      importsByFile.get(fileId).push(reference);
+    }
+    if (reference.role === 'extends' || reference.role === 'implements') {
+      if (reference.owner_symbol_id !== null && reference.owner_symbol_id !== undefined) {
+        const ownerId = Number(reference.owner_symbol_id);
+        if (!baseRefsByOwner.has(ownerId)) {
+          baseRefsByOwner.set(ownerId, []);
+        }
+        baseRefsByOwner.get(ownerId).push(reference);
+      }
+    }
+  }
   const packageTypes = new Map();
   for (const file of context.files) {
     if (file.language !== 'java') {
@@ -115,6 +135,8 @@ function buildModuleIndex(context) {
     moduleScopeByFile,
     symbolsByFile,
     referencesByFile,
+    importsByFile,
+    baseRefsByOwner,
     packageTypes,
     tables: new Map(),
     exportCache: new Map(),
@@ -127,6 +149,22 @@ function getModuleIndex(context) {
     context.moduleIndex = buildModuleIndex(context);
   }
   return context.moduleIndex;
+}
+
+/**
+ * 读取文件内全部 import 引用点，避免每次解析都扫描文件全部引用。
+ * 输入：模块索引与文件 ID；输出：import 引用点数组。
+ */
+function getImportRefs(index, fileId) {
+  return index.importsByFile.get(Number(fileId)) || [];
+}
+
+/**
+ * 按导出名查找文件内首个 import 引用点。
+ * 输入：模块索引、文件 ID 与名称；输出：import 引用点或 null。
+ */
+function findImportRef(index, fileId, name) {
+  return getImportRefs(index, fileId).find((ref) => ref.name === name) || null;
 }
 
 /**
@@ -439,8 +477,7 @@ function followExportSymbol(index, file, symbol, visited) {
     if (localSymbols.length > 1) {
       return { status: 'ambiguous', symbols: localSymbols, reason: '模块内存在多个同名本地声明' };
     }
-    const importRef = (index.referencesByFile.get(Number(file.file_id)) || [])
-      .find((ref) => ref.role === 'import' && ref.name === localName);
+    const importRef = findImportRef(index, file.file_id, localName);
     if (importRef) {
       const decision = resolveJsImportReference(index, file, importRef);
       if (decision.status === 'resolved' && decision.target && decision.target.symbol_id) {
@@ -484,8 +521,7 @@ function resolvePythonExport(index, file, exportName, visited = new Set()) {
   if (topLevel.length > 1) {
     return { status: 'ambiguous', symbols: topLevel, reason: '模块内存在多个同名声明' };
   }
-  const importRef = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .find((ref) => ref.role === 'import' && ref.name === exportName);
+  const importRef = findImportRef(index, file.file_id, exportName);
   if (importRef) {
     const detail = parseDetail(importRef.detail);
     if (detail && detail.importedName && detail.importedName !== '*') {
@@ -679,8 +715,7 @@ function decisionFromExport(result, role, method = 'import_path') {
  * 输入：索引、引用点所在文件与引用点；输出：绑定决策或 null。
  */
 function resolveJsNameViaImports(index, file, site) {
-  const importRef = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .find((ref) => ref.role === 'import' && ref.name === site.name);
+  const importRef = findImportRef(index, file.file_id, site.name);
   if (!importRef) {
     return null;
   }
@@ -704,8 +739,7 @@ function resolveJsNameViaImports(index, file, site) {
  * 输入：索引、引用点所在文件与引用点；输出：绑定决策或 null。
  */
 function resolvePythonNameViaImports(index, file, site) {
-  const imports = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .filter((ref) => ref.role === 'import');
+  const imports = getImportRefs(index, file.file_id);
   const direct = imports.find((ref) => ref.name === site.name);
   if (direct) {
     const detail = parseDetail(direct.detail) || {};
@@ -768,8 +802,7 @@ function resolvePythonNameViaImports(index, file, site) {
  * 输入：索引、引用点所在文件与引用点；输出：绑定决策或 null。
  */
 function resolveJavaTypeViaImports(index, file, site) {
-  const imports = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .filter((ref) => ref.role === 'import');
+  const imports = getImportRefs(index, file.file_id);
   const explicit = imports.find((ref) => {
     const detail = parseDetail(ref.detail) || {};
     return !detail.static && !detail.wildcard && detail.importedName === site.name;
@@ -812,8 +845,7 @@ function resolveJavaTypeViaImports(index, file, site) {
  * 输入：索引、引用点所在文件与引用点；输出：绑定决策或 null。
  */
 function resolveJavaStaticViaImports(index, file, site) {
-  const imports = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .filter((ref) => ref.role === 'import');
+  const imports = getImportRefs(index, file.file_id);
   const hits = [];
   for (const importRef of imports) {
     const detail = parseDetail(importRef.detail) || {};
@@ -862,20 +894,16 @@ function resolveNameViaImports(index, file, site) {
  * 输入：索引、引用点文件、接收者文本、成员名与角色；输出：绑定决策或 null。
  */
 function resolveMemberViaModule(index, file, receiverText, memberName, role) {
-  const importRefs = (index.referencesByFile.get(Number(file.file_id)) || [])
-    .filter((ref) => {
-      if (ref.role !== 'import') {
-        return false;
-      }
-      if (ref.name === receiverText) {
-        return true;
-      }
-      if (file.language !== 'python') {
-        return false;
-      }
-      const detail = parseDetail(ref.detail) || {};
-      return detail.importedName === '*' && detail.module === receiverText;
-    });
+  const importRefs = getImportRefs(index, file.file_id).filter((ref) => {
+    if (ref.name === receiverText) {
+      return true;
+    }
+    if (file.language !== 'python') {
+      return false;
+    }
+    const detail = parseDetail(ref.detail) || {};
+    return detail.importedName === '*' && detail.module === receiverText;
+  });
   for (const importRef of importRefs) {
     const detail = parseDetail(importRef.detail) || {};
     if (file.language === 'javascript') {
@@ -992,9 +1020,8 @@ function resolveReceiverType(index, file, site, receiverText) {
     if (!currentType) {
       return null;
     }
-    const baseRefs = (index.referencesByFile.get(Number(currentType.file_id)) || [])
-      .filter((ref) => ref.role === 'extends' &&
-        Number(ref.owner_symbol_id) === Number(currentType.symbol_id));
+    const baseRefs = (index.baseRefsByOwner.get(Number(currentType.symbol_id)) || [])
+      .filter((ref) => ref.role === 'extends');
     const bases = [];
     for (const baseRef of baseRefs) {
       const resolvedBase = resolveTypeName(index, file, baseRef.scope_id, baseRef.name);
@@ -1078,11 +1105,7 @@ function collectTypeMembersWithBases(index, typeSymbol, memberName, role, visite
     return own;
   }
   const file = index.context.fileById.get(Number(typeSymbol.file_id));
-  const refs = index.referencesByFile.get(Number(typeSymbol.file_id)) || [];
-  const baseRefs = refs.filter((ref) => (
-    (ref.role === 'extends' || ref.role === 'implements') &&
-    Number(ref.owner_symbol_id) === Number(typeSymbol.symbol_id)
-  ));
+  const baseRefs = index.baseRefsByOwner.get(Number(typeSymbol.symbol_id)) || [];
   const results = [];
   for (const baseRef of baseRefs) {
     const resolvedBase = resolveTypeName(index, file, baseRef.scope_id, baseRef.name);

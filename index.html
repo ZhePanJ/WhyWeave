@@ -222,6 +222,35 @@
 
           <form class="llm-settings-form" id="llm-settings-form" novalidate>
             <div class="llm-settings-group">
+              <div class="llm-settings-group-title">配置方案（同一时间仅一个生效）</div>
+              <div class="llm-profile-row">
+                <label class="llm-settings-field" for="llm-profile-select">
+                  <span>当前生效配置</span>
+                  <select id="llm-profile-select"></select>
+                </label>
+                <div class="llm-profile-actions">
+                  <button class="hook-setup-later" id="llm-profile-new" type="button">新增配置</button>
+                  <button class="hook-setup-later" id="llm-profile-delete" type="button">删除配置</button>
+                </div>
+              </div>
+              <label class="llm-settings-field" for="llm-profile-name">
+                <span>配置名称</span>
+                <input
+                  id="llm-profile-name"
+                  name="profileName"
+                  type="text"
+                  maxlength="80"
+                  placeholder="例如：OpenAI、本地 Ollama"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <small class="llm-settings-hint" id="llm-profile-hint">
+                  切换下拉框会立即更改当前生效的配置；新增配置保存后自动生效。
+                </small>
+              </label>
+            </div>
+
+            <div class="llm-settings-group">
               <div class="llm-settings-group-title">接口与模型</div>
               <label class="llm-settings-field" for="llm-base-url">
                 <span>API 地址（Base URL）</span>
@@ -543,7 +572,7 @@
               </div>
               <h1 id="terminal-launchers-title">快捷命令</h1>
               <p class="terminal-launchers-subtitle">
-                编辑一段 shell 脚本并保存，点击即可在项目根目录打开终端执行。当前仅支持 macOS 和 Linux。
+                编辑一段脚本并保存，点击即可在项目根目录打开终端执行。macOS/Linux 使用默认 Shell，Windows 使用 PowerShell。
               </p>
             </div>
             <button
@@ -591,7 +620,7 @@
                   />
                 </label>
                 <label class="llm-settings-field" for="terminal-launcher-script">
-                  Shell 脚本
+                  脚本
                   <textarea
                     id="terminal-launcher-script"
                     rows="7"
@@ -600,7 +629,7 @@
                   ></textarea>
                 </label>
                 <p class="terminal-launchers-hint">
-                  脚本会在项目空间第一个仓库根目录的登录 shell 中执行；保存后可在终端“＋”菜单中直接启动。
+                  脚本会在项目空间第一个仓库根目录的终端中执行；保存后可在终端“＋”菜单中直接启动。
                 </p>
                 <p class="terminal-launchers-status" id="terminal-launchers-status" role="status" hidden></p>
                 <div class="terminal-launchers-form-actions">
@@ -734,7 +763,7 @@
                   <path d="M14.5 15h3" />
                 </svg>
               </button>
-              <button class="workspace-rail-button" type="button" data-tooltip="代码地图" aria-label="代码地图">
+              <button class="workspace-rail-button" type="button" data-tooltip="代码地图" aria-label="代码地图" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <circle cx="6" cy="6" r="2.5" />
                   <circle cx="6" cy="18" r="2.5" />
@@ -757,7 +786,7 @@
                   <path d="M9 17h6" />
                 </svg>
               </button>
-              <button class="workspace-rail-button" type="button" data-tooltip="待整理" aria-label="待整理">
+              <button class="workspace-rail-button" type="button" data-tooltip="待整理" aria-label="待整理" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <circle cx="12" cy="12" r="8" />
                   <path d="M12 8v4l2.5 1.5" />

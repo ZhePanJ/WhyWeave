@@ -31,10 +31,10 @@ async function createDependencies(tempRoot, platform = 'darwin') {
   };
 }
 
-test('isTerminalLauncherSupported 仅支持 macOS 与 Linux', () => {
+test('isTerminalLauncherSupported 支持 macOS、Linux 与 Windows', () => {
   assert.equal(isTerminalLauncherSupported('darwin'), true);
   assert.equal(isTerminalLauncherSupported('linux'), true);
-  assert.equal(isTerminalLauncherSupported('win32'), false);
+  assert.equal(isTerminalLauncherSupported('win32'), true);
   assert.equal(isTerminalLauncherSupported('freebsd'), false);
 });
 
@@ -152,7 +152,7 @@ test('终端快捷命令校验名称、脚本、作用域与平台限制', async
       launcher: { name: 'Qoder', script: '  ' },
     });
     assert.equal(emptyScript.ok, false);
-    assert.match(emptyScript.message, /Shell 脚本/);
+    assert.match(emptyScript.message, /请输入脚本/);
 
     const longScript = await saveTerminalLauncher(deps, {
       scope: 'global',
@@ -178,13 +178,23 @@ test('终端快捷命令校验名称、脚本、作用域与平台限制', async
     const windowsDeps = await createDependencies(tempRoot, 'win32');
     const windowsList = await listTerminalLaunchers(windowsDeps, { scope: 'global' });
     assert.equal(windowsList.ok, true);
-    assert.equal(windowsList.supported, false);
+    assert.equal(windowsList.supported, true);
     const windowsSave = await saveTerminalLauncher(windowsDeps, {
       scope: 'global',
       launcher: { name: 'Qoder', script: 'qoder' },
     });
-    assert.equal(windowsSave.ok, false);
-    assert.match(windowsSave.message, /macOS 和 Linux/);
+    assert.equal(windowsSave.ok, true);
+
+    const unsupportedDeps = await createDependencies(tempRoot, 'freebsd');
+    const unsupportedList = await listTerminalLaunchers(unsupportedDeps, { scope: 'global' });
+    assert.equal(unsupportedList.ok, true);
+    assert.equal(unsupportedList.supported, false);
+    const unsupportedSave = await saveTerminalLauncher(unsupportedDeps, {
+      scope: 'global',
+      launcher: { name: 'Qoder', script: 'qoder' },
+    });
+    assert.equal(unsupportedSave.ok, false);
+    assert.match(unsupportedSave.message, /不支持/);
   } finally {
     await fsPromises.rm(tempRoot, { recursive: true, force: true });
   }
@@ -213,7 +223,11 @@ test('normalizeTerminalQuickCommand 校验平台与快捷命令载荷', () => {
     normalizeTerminalQuickCommand({ name: ' Qoder ', script: ' qoder ', }, 'linux'),
     { ok: true, command: { name: 'Qoder', script: 'qoder' } },
   );
-  assert.equal(normalizeTerminalQuickCommand({ name: 'Qoder', script: 'qoder' }, 'win32').ok, false);
+  assert.deepEqual(
+    normalizeTerminalQuickCommand({ name: 'Qoder', script: 'qoder' }, 'win32'),
+    { ok: true, command: { name: 'Qoder', script: 'qoder' } },
+  );
+  assert.equal(normalizeTerminalQuickCommand({ name: 'Qoder', script: 'qoder' }, 'freebsd').ok, false);
   assert.equal(normalizeTerminalQuickCommand({ name: '', script: 'qoder' }, 'darwin').ok, false);
   assert.equal(normalizeTerminalQuickCommand({ name: 'Qoder', script: '' }, 'darwin').ok, false);
   assert.equal(normalizeTerminalQuickCommand({ name: 'Qoder', script: 'a\0b' }, 'darwin').ok, false);

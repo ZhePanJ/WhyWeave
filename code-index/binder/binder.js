@@ -9,6 +9,36 @@ const { resolveTypeBinding } = require('./types');
 const { supportsReferenceRole } = require('../parser/adapters/capabilities');
 
 const BINDER_VERSION = '2';
+const bindingStatementsCache = new WeakMap();
+
+/**
+ * 获取并缓存单仓库绑定写入所需的预编译语句。
+ * 输入：仓库数据库连接；输出：包含 upsert、删除候选与插入候选语句的对象。
+ */
+function getBindingStatements(db) {
+  let statements = bindingStatementsCache.get(db);
+  if (!statements) {
+    statements = {
+      upsertBinding: db.prepare(`
+        INSERT INTO reference_bindings (reference_id, status, target_symbol_id, target_file_id, method, confidence)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(reference_id) DO UPDATE SET
+          status = excluded.status,
+          target_symbol_id = excluded.target_symbol_id,
+          target_file_id = excluded.target_file_id,
+          method = excluded.method,
+          confidence = excluded.confidence
+      `),
+      deleteCandidates: db.prepare('DELETE FROM reference_candidates WHERE reference_id = ?'),
+      insertCandidate: db.prepare(`
+        INSERT OR IGNORE INTO reference_candidates (reference_id, candidate_symbol_id, rank, reason)
+        VALUES (?, ?, ?, ?)
+      `),
+    };
+    bindingStatementsCache.set(db, statements);
+  }
+  return statements;
+}
 
 /**
  * 从仓库数据库加载作用域、符号、文件与引用点，构建内存绑定上下文。
@@ -113,10 +143,10 @@ function resolveReference(site, context) {
 }
 
 /**
- * 将单个引用点的决策写入 reference_bindings 与 reference_candidates。
- * 输入：数据库连接与引用点绑定结果；输出：无。
+ * 将单个引用点的决策写入 reference_bindings 与 reference_candidates，并复用预编译语句。
+ * 输入：数据库连接、引用点绑定结果与是否先清理该引用点旧候选；输出：无。
  */
-function persistBinding(db, binding) {
+function persistBinding(db, binding, { clearCandidates = true } = {}) {
   const target = binding.target || null;
   const targetSymbolId = target && target.symbol_id !== null && target.symbol_id !== undefined
     ? Number(target.symbol_id)
@@ -124,16 +154,8 @@ function persistBinding(db, binding) {
   const targetFileId = target && target.file_id !== null && target.file_id !== undefined
     ? Number(target.file_id)
     : null;
-  db.prepare(`
-    INSERT INTO reference_bindings (reference_id, status, target_symbol_id, target_file_id, method, confidence)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(reference_id) DO UPDATE SET
-      status = excluded.status,
-      target_symbol_id = excluded.target_symbol_id,
-      target_file_id = excluded.target_file_id,
-      method = excluded.method,
-      confidence = excluded.confidence
-  `).run(
+  const statements = getBindingStatements(db);
+  statements.upsertBinding.run(
     Number(binding.referenceId),
     binding.status,
     targetSymbolId,
@@ -141,13 +163,11 @@ function persistBinding(db, binding) {
     binding.method || null,
     binding.confidence || null
   );
-  db.prepare('DELETE FROM reference_candidates WHERE reference_id = ?').run(Number(binding.referenceId));
-  const insertCandidate = db.prepare(`
-    INSERT OR IGNORE INTO reference_candidates (reference_id, candidate_symbol_id, rank, reason)
-    VALUES (?, ?, ?, ?)
-  `);
+  if (clearCandidates) {
+    statements.deleteCandidates.run(Number(binding.referenceId));
+  }
   for (const row of toCandidateRows(binding.candidates || [])) {
-    insertCandidate.run(Number(binding.referenceId), row.symbol_id, row.rank, row.reason);
+    statements.insertCandidate.run(Number(binding.referenceId), row.symbol_id, row.rank, row.reason);
   }
 }
 
@@ -171,7 +191,7 @@ function bindRepository(db, { resolveReferenceOverride = null } = {}) {
     db.prepare('DELETE FROM reference_candidates').run();
     db.prepare('DELETE FROM reference_bindings').run();
     for (const binding of results) {
-      persistBinding(db, binding);
+      persistBinding(db, binding, { clearCandidates: false });
     }
   });
   const stats = {

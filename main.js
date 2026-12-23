@@ -39,10 +39,10 @@ const {
   cancelInferenceState,
 } = require('./inference/service');
 const {
-  INFERENCE_DEFAULTS,
-  getInferenceConfig,
-  getPublicInferenceConfig,
+  getInferenceSettingsState,
   saveInferenceConfig,
+  selectInferenceProfile,
+  deleteInferenceProfile,
   testInferenceConnection,
 } = require('./inference/provider');
 const { IndexService } = require('./code-index/service');
@@ -54,6 +54,8 @@ const {
   hasRunningTerminalProcesses,
 } = require('./terminal/service');
 const { registerTerminalLaunchersIpc } = require('./terminal/launchers');
+const { configureTerminalLogger, writeTerminalLog, getTerminalLogPath } = require('./terminal/logger');
+const { startMainEventLoopMonitor } = require('./performance-monitor');
 const { createIntentRuntime } = require('./intent/dist/main/bootstrap');
 const { LegacyProviderAdapter, loadLegacyProviderModule } = require('./intent/dist/main/provider/legacy-adapter');
 const { searchWorkspaceRepositories, normalizeSearchQuery } = require('./search/dist/main/repo-search');
@@ -64,6 +66,11 @@ const {
 } = require('./search/dist/main/shortcut-settings');
 
 app.setName('WhyWeave');
+
+if (process.platform === 'win32') {
+  // 避免窗口被 cmd/PowerShell 等遮挡时被判定为不可见而暂停绘制，切回焦点时出现卡顿。
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
 
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
@@ -172,7 +179,7 @@ async function rememberRecentSpace(directoryName) {
     || next.some((item, index) => item !== previous[index]);
   if (!changed) return;
   recentSpaceDirectoryNames = next;
-  if (process.platform === 'darwin') installApplicationMenu();
+  installApplicationMenu();
   await persistRecentSpaces().catch(() => {});
 }
 
@@ -186,7 +193,7 @@ async function forgetRecentSpace(directoryName) {
   ).directoryNames;
   if (next.length === previous.length) return;
   recentSpaceDirectoryNames = next;
-  if (process.platform === 'darwin') installApplicationMenu();
+  installApplicationMenu();
   await persistRecentSpaces().catch(() => {});
 }
 
@@ -1001,16 +1008,20 @@ ipcMain.handle('inferences:cancel', (_event, payload) => (
 ));
 
 ipcMain.handle('inferences:config:get', async () => {
-  const config = await getInferenceConfig(app.getPath('userData'));
-  return {
-    ok: true,
-    config: getPublicInferenceConfig(config),
-    defaults: INFERENCE_DEFAULTS,
-  };
+  const state = await getInferenceSettingsState(app.getPath('userData'));
+  return { ok: true, ...state };
 });
 
 ipcMain.handle('inferences:config:save', async (_event, payload) => (
   saveInferenceConfig(app.getPath('userData'), payload || {})
+));
+
+ipcMain.handle('inferences:config:select', async (_event, payload) => (
+  selectInferenceProfile(app.getPath('userData'), payload?.profileId)
+));
+
+ipcMain.handle('inferences:config:delete', async (_event, payload) => (
+  deleteInferenceProfile(app.getPath('userData'), payload?.profileId)
 ));
 
 ipcMain.handle('inferences:config:test', async (_event, payload) => (
@@ -1329,86 +1340,116 @@ function buildRecentSpaceMenuItems() {
   }));
 }
 
+// 构建并设置应用菜单；macOS 使用系统应用菜单样式，Windows/Linux 提供含“设置…”入口的常规菜单。
+// 输入：无；输出：无（通过 Menu.setApplicationMenu 生效）。
 function installApplicationMenu() {
-  if (process.platform !== 'darwin') return;
-
   const openSettings = () => {
     const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     target?.webContents.send('settings:open', {});
   };
-  const template = [
-    {
-      label: 'WhyWeave',
-      submenu: [
-        { role: 'about', label: mainT('关于 WhyWeave') },
-        { type: 'separator' },
-        {
-          label: mainT('设置…'),
-          accelerator: 'CmdOrCtrl+,',
-          click: () => openSettings(),
-        },
-        { type: 'separator' },
-        { role: 'services', label: mainT('服务'), submenu: [] },
-        { type: 'separator' },
-        { role: 'hide', label: mainT('隐藏 WhyWeave') },
-        { role: 'hideOthers', label: mainT('隐藏其他') },
-        { role: 'unhide', label: mainT('全部显示') },
-        { type: 'separator' },
-        { role: 'quit', label: mainT('退出 WhyWeave') },
-      ],
-    },
-    {
-      label: mainT('文件'),
-      submenu: [
-        {
-          label: mainT('新建窗口'),
-          accelerator: 'CmdOrCtrl+N',
-          click: () => createWindow({ openWelcome: true }),
-        },
-        {
-          label: mainT('最近打开'),
-          submenu: buildRecentSpaceMenuItems(),
-        },
-        { type: 'separator' },
-        { role: 'close', label: mainT('关闭窗口') },
-      ],
-    },
-    {
-      label: mainT('编辑'),
-      submenu: [
-        { role: 'undo', label: mainT('撤销') },
-        { role: 'redo', label: mainT('重做') },
-        { type: 'separator' },
-        { role: 'cut', label: mainT('剪切') },
-        { role: 'copy', label: mainT('复制') },
-        { role: 'paste', label: mainT('粘贴') },
-        { role: 'selectAll', label: mainT('全选') },
-      ],
-    },
-    {
-      label: mainT('视图'),
-      submenu: [
-        { role: 'reload', label: mainT('重新加载') },
-        { role: 'forceReload', label: mainT('强制重新加载') },
-        { role: 'toggleDevTools', label: mainT('开发者工具') },
-        { type: 'separator' },
-        { role: 'resetZoom', label: mainT('重置缩放') },
-        { role: 'zoomIn', label: mainT('放大') },
-        { role: 'zoomOut', label: mainT('缩小') },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: mainT('切换全屏') },
-      ],
-    },
-    {
-      label: mainT('窗口'),
-      submenu: [
-        { role: 'minimize', label: mainT('最小化') },
-        { role: 'zoom', label: mainT('缩放') },
-        { type: 'separator' },
-        { role: 'front', label: mainT('前置全部窗口') },
-      ],
-    },
-  ];
+  const isMac = process.platform === 'darwin';
+  const settingsItem = {
+    label: mainT('设置…'),
+    accelerator: 'CmdOrCtrl+,',
+    click: () => openSettings(),
+  };
+  const newWindowItem = {
+    label: mainT('新建窗口'),
+    accelerator: 'CmdOrCtrl+N',
+    click: () => createWindow({ openWelcome: true }),
+  };
+  const recentItem = {
+    label: mainT('最近打开'),
+    submenu: buildRecentSpaceMenuItems(),
+  };
+  const editMenu = {
+    label: mainT('编辑'),
+    submenu: [
+      { role: 'undo', label: mainT('撤销') },
+      { role: 'redo', label: mainT('重做') },
+      { type: 'separator' },
+      { role: 'cut', label: mainT('剪切') },
+      { role: 'copy', label: mainT('复制') },
+      { role: 'paste', label: mainT('粘贴') },
+      { role: 'selectAll', label: mainT('全选') },
+    ],
+  };
+  const viewMenu = {
+    label: mainT('视图'),
+    submenu: [
+      { role: 'reload', label: mainT('重新加载') },
+      { role: 'forceReload', label: mainT('强制重新加载') },
+      { role: 'toggleDevTools', label: mainT('开发者工具') },
+      { type: 'separator' },
+      { role: 'resetZoom', label: mainT('重置缩放') },
+      { role: 'zoomIn', label: mainT('放大') },
+      { role: 'zoomOut', label: mainT('缩小') },
+      { type: 'separator' },
+      { role: 'togglefullscreen', label: mainT('切换全屏') },
+    ],
+  };
+  const template = isMac
+    ? [
+      {
+        label: 'WhyWeave',
+        submenu: [
+          { role: 'about', label: mainT('关于 WhyWeave') },
+          { type: 'separator' },
+          settingsItem,
+          { type: 'separator' },
+          { role: 'services', label: mainT('服务'), submenu: [] },
+          { type: 'separator' },
+          { role: 'hide', label: mainT('隐藏 WhyWeave') },
+          { role: 'hideOthers', label: mainT('隐藏其他') },
+          { role: 'unhide', label: mainT('全部显示') },
+          { type: 'separator' },
+          { role: 'quit', label: mainT('退出 WhyWeave') },
+        ],
+      },
+      {
+        label: mainT('文件'),
+        submenu: [
+          newWindowItem,
+          recentItem,
+          { type: 'separator' },
+          { role: 'close', label: mainT('关闭窗口') },
+        ],
+      },
+      editMenu,
+      viewMenu,
+      {
+        label: mainT('窗口'),
+        submenu: [
+          { role: 'minimize', label: mainT('最小化') },
+          { role: 'zoom', label: mainT('缩放') },
+          { type: 'separator' },
+          { role: 'front', label: mainT('前置全部窗口') },
+        ],
+      },
+    ]
+    : [
+      {
+        label: mainT('文件'),
+        submenu: [
+          newWindowItem,
+          recentItem,
+          { type: 'separator' },
+          settingsItem,
+          { type: 'separator' },
+          { role: 'close', label: mainT('关闭窗口') },
+          { role: 'quit', label: mainT('退出 WhyWeave') },
+        ],
+      },
+      editMenu,
+      viewMenu,
+      {
+        label: mainT('窗口'),
+        submenu: [
+          { role: 'minimize', label: mainT('最小化') },
+          { role: 'close', label: mainT('关闭窗口') },
+        ],
+      },
+    ];
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -1684,6 +1725,16 @@ function createWindow(options = {}) {
 }
 
 app.whenReady().then(async () => {
+  configureTerminalLogger(app.getPath('userData'));
+  writeTerminalLog('main', 'app-start', {
+    platform: process.platform,
+    arch: process.arch,
+    electron: process.versions.electron,
+    appVersion: app.getVersion(),
+    logPath: getTerminalLogPath(),
+  });
+  const eventLoopMonitor = startMainEventLoopMonitor({ writeLog: writeTerminalLog });
+  app.once('before-quit', () => eventLoopMonitor.stop());
   registerHookOnboardingIpc();
   getIntentRuntime();
   await loadCurrentLanguage();

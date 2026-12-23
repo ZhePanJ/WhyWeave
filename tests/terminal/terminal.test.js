@@ -10,6 +10,8 @@ const path = require('node:path');
 const {
   resolveTerminalShell,
   resolveTerminalWorkingDirectory,
+  buildQuickCommandInput,
+  buildTerminalSpawnConfig,
 } = require('../../terminal/service');
 
 test('resolveTerminalShell 在 Windows 返回 PowerShell', () => {
@@ -17,6 +19,33 @@ test('resolveTerminalShell 在 Windows 返回 PowerShell', () => {
   assert.equal(shell.label, 'PowerShell');
   assert.deepEqual(shell.args, ['-NoLogo']);
   assert.match(shell.file, /powershell\.exe$/i);
+});
+
+test('buildQuickCommandInput 返回 POSIX 快捷命令执行文本', () => {
+  assert.equal(buildQuickCommandInput(), 'eval "$WHYWEAVE_TERMINAL_SCRIPT"\r');
+});
+
+test('buildTerminalSpawnConfig 在 Windows 快捷命令通过启动参数执行，其余平台启动后写入', () => {
+  const quickCommand = { name: 'Qoder', script: 'qoder' };
+  const windowsShell = { file: 'powershell.exe', args: ['-NoLogo'], label: 'PowerShell' };
+  const windows = buildTerminalSpawnConfig('win32', windowsShell, quickCommand);
+  assert.deepEqual(windows.file, 'powershell.exe');
+  assert.deepEqual(windows.args, [
+    '-NoLogo',
+    '-NoExit',
+    '-Command',
+    'Invoke-Expression $env:WHYWEAVE_TERMINAL_SCRIPT',
+  ]);
+  assert.equal(windows.sendQuickCommandByInput, false);
+
+  const windowsPlain = buildTerminalSpawnConfig('win32', windowsShell, null);
+  assert.deepEqual(windowsPlain.args, ['-NoLogo']);
+  assert.equal(windowsPlain.sendQuickCommandByInput, false);
+
+  const macShell = { file: '/bin/zsh', args: ['-l'], label: 'zsh' };
+  const mac = buildTerminalSpawnConfig('darwin', macShell, quickCommand);
+  assert.deepEqual(mac.args, ['-l']);
+  assert.equal(mac.sendQuickCommandByInput, true);
 });
 
 test('resolveTerminalShell 在 macOS 与 Linux 使用用户默认 shell 或平台回退', () => {

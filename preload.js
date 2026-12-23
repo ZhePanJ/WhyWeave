@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('whyWeave', {
   cancelInference: (payload) => ipcRenderer.invoke('inferences:cancel', payload),
   getInferenceConfig: () => ipcRenderer.invoke('inferences:config:get'),
   saveInferenceConfig: (payload) => ipcRenderer.invoke('inferences:config:save', payload),
+  selectInferenceProfile: (payload) => ipcRenderer.invoke('inferences:config:select', payload),
+  deleteInferenceProfile: (payload) => ipcRenderer.invoke('inferences:config:delete', payload),
   testInferenceConnection: (payload) => ipcRenderer.invoke('inferences:config:test', payload),
   onInferenceUpdated: (callback) => {
     const listener = (_event, update) => callback(update);
@@ -95,5 +97,8 @@ contextBridge.exposeInMainWorld('whyWeave', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('terminal:exit', listener);
     return () => ipcRenderer.removeListener('terminal:exit', listener);
+  },
+  logTerminalEvent: (event, details) => {
+    ipcRenderer.send('terminal:log', { event, details });
   },
 });
