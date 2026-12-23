@@ -40,12 +40,22 @@
     "win": {
       "icon": "build/icon.ico"
     },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WhyWeave",
+      "runAfterFinish": true
+    },
     "linux": {
       "icon": "build/icon.png"
     },
     "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
+      "performance-monitor.js",
       "feature-flags.js",
       "assets/**",
       "hook-onboarding.js",
