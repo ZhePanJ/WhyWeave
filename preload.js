@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('whyWeave', {
   platform: process.platform,
@@ -24,7 +24,23 @@ contextBridge.exposeInMainWorld('whyWeave', {
   listDirectory: (payload) => ipcRenderer.invoke('reader:list-directory', payload),
   readFile: (payload) => ipcRenderer.invoke('reader:read-file', payload),
   openReaderInFolder: (payload) => ipcRenderer.invoke('reader:open-in-folder', payload),
+  watchReaderSpace: (payload) => ipcRenderer.invoke('reader:watch-space', payload),
+  unwatchReaderSpace: () => ipcRenderer.invoke('reader:unwatch-space'),
+  onReaderFilesChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('reader:files-changed', listener);
+    return () => ipcRenderer.removeListener('reader:files-changed', listener);
+  },
   copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
+  readClipboardText: () => ipcRenderer.invoke('app:read-clipboard-text'),
+  // 通过 webUtils 解析拖入文件在磁盘上的真实路径，失败时返回空字符串。
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   searchWorkspace: (payload) => ipcRenderer.invoke('search:workspace', payload),
   listChangeRecords: (directoryName) => ipcRenderer.invoke('changes:list', directoryName),

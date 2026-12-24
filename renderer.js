@@ -130,6 +130,7 @@ const workspaceSearchShortcut = document.getElementById('workspace-search-shortc
 const workspaceSearchSummary = document.getElementById('workspace-search-summary');
 const workspaceSearchResults = document.getElementById('workspace-search-results');
 const workspaceSearchSpaceName = document.getElementById('workspace-search-space-name');
+const readerRefreshButton = document.getElementById('reader-refresh');
 const readerRevealButton = document.getElementById('reader-reveal');
 const readerTabs = document.getElementById('reader-tabs');
 const readerTabMenu = document.getElementById('reader-tab-menu');
@@ -326,12 +327,19 @@ let activeReaderTabKey = null;
 let readerTabMenuKey = null;
 let readerTabMenuPane = null;
 let terminalTabMenuSessionId = null;
+let terminalTabMenuSelection = '';
 let terminalCloseConfirmResolver = null;
 let terminalCloseConfirmTrigger = null;
 let terminalCloseConfirmSessionId = null;
 const closingTerminalSessionIds = new Set();
 let readerTreeMenuTarget = null;
 let readerTreeStatusTimer = null;
+let readerTreeRefreshTimer = null;
+let readerTreeFocusRefreshAt = 0;
+let readerTreeReloadChain = Promise.resolve();
+const pendingReaderTreeChanges = new Map();
+const READER_TREE_REFRESH_DELAY_MS = 60;
+const READER_TREE_FOCUS_REFRESH_INTERVAL_MS = 1500;
 let readerIndexStatusToken = 0;
 let readerDeclarationsToken = 0;
 let readerReferencesToken = 0;
@@ -4925,6 +4933,7 @@ async function revealActiveReaderFile() {
 // 输入：无；输出：无。
 function resetReader() {
   readerRequestToken += 1;
+  clearReaderTreeRefreshQueue();
   hideReaderTabMenu();
   hideReaderSymbolMenu();
   hideReaderTreeMenu();
@@ -5021,8 +5030,12 @@ function formatReaderRowTitle(relativePath, gitStatusNote) {
   return gitStatusNote ? `${relativePath} · ${gitStatusNote}` : relativePath;
 }
 
-// 把后端返回的 Git 状态应用到文件或目录行，设置状态类名和带状态说明的悬停标题。
+// 把后端返回的 Git 状态应用到文件或目录行，先清除旧状态类名再设置新状态与悬停标题。
 function applyReaderGitStatus(row, relativePath, gitStatus, isDirectory = false) {
+  for (const status of Object.keys(READER_GIT_STATUS_LABELS)) {
+    row.classList.remove(`git-status-${status}`);
+  }
+  delete row.dataset.gitStatusNote;
   const label = READER_GIT_STATUS_LABELS[gitStatus];
   if (!label) {
     row.title = relativePath;
@@ -5221,6 +5234,230 @@ async function toggleReaderDirectory(row, children, repositoryIndex, relativePat
       ? createReaderDirectoryEntry(repositoryIndex, entry)
       : createReaderFileEntry(repositoryIndex, entry)
   )));
+}
+
+// 计算文件树直接子项的稳定键，用于刷新目录时区分目录分支与文件行。
+// 输入：element 行或分支元素；输出：键字符串或 null。
+function getReaderEntryKey(element) {
+  if (element.classList.contains('reader-tree-branch')) {
+    const row = element.querySelector(':scope > .reader-tree-row');
+    const pathValue = row?.dataset.chainStart || row?.dataset.treePath || '';
+    return `directory:${pathValue}`;
+  }
+  if (element.classList.contains('reader-tree-file')) {
+    return `file:${element.dataset.treePath || ''}`;
+  }
+  return null;
+}
+
+// 串行调度目录刷新，避免自动刷新、手动刷新与聚焦刷新并发合并同一目录产生重复节点。
+// 输入：row 目录行、children 子项容器、repositoryIndex 仓库索引、relativePath 目录路径；输出：Promise<boolean> 是否成功。
+function reloadReaderDirectory(row, children, repositoryIndex, relativePath) {
+  const task = readerTreeReloadChain.then(
+    () => performReaderDirectoryReload(row, children, repositoryIndex, relativePath),
+    () => performReaderDirectoryReload(row, children, repositoryIndex, relativePath),
+  );
+  readerTreeReloadChain = task.catch(() => {});
+  return task;
+}
+
+// 重新读取指定目录并原地合并子项：复用未变化节点以保留展开状态、选中态和事件监听。
+// 输入：row 目录行、children 子项容器、repositoryIndex 仓库索引、relativePath 目录路径；输出：Promise<boolean> 是否成功。
+async function performReaderDirectoryReload(row, children, repositoryIndex, relativePath) {
+  const space = activeSpace;
+  if (!space || !row?.isConnected || !children) return false;
+  let result;
+  try {
+    result = await window.whyWeave.listDirectory({
+      spaceDirectoryName: space.directoryName,
+      repositoryIndex,
+      relativePath,
+    });
+  } catch {
+    result = { ok: false };
+  }
+  if (activeSpace !== space || !row.isConnected) return false;
+  if (!result?.ok) return false;
+
+  const existing = new Map();
+  for (const child of [...children.children]) {
+    const key = getReaderEntryKey(child);
+    if (key) existing.set(key, child);
+  }
+  const ordered = [];
+  for (const entry of result.entries) {
+    const key = `${entry.type === 'directory' ? 'directory' : 'file'}:${entry.path}`;
+    let element = existing.get(key);
+    if (element) {
+      if (entry.type === 'directory') {
+        const existingRow = element.querySelector(':scope > .reader-tree-row');
+        if (existingRow) {
+          applyReaderGitStatus(
+            existingRow,
+            existingRow.dataset.treePath || entry.path,
+            entry.gitStatus,
+            true,
+          );
+        }
+      } else {
+        applyReaderGitStatus(element, entry.path, entry.gitStatus, false);
+      }
+      existing.delete(key);
+    } else {
+      element = entry.type === 'directory'
+        ? createReaderDirectoryEntry(repositoryIndex, entry)
+        : createReaderFileEntry(repositoryIndex, entry);
+    }
+    ordered.push(element);
+  }
+  for (const stale of existing.values()) stale.remove();
+  for (const placeholder of [...children.children]) {
+    if (placeholder.classList.contains('reader-tree-loading')) placeholder.remove();
+  }
+  if (ordered.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'reader-tree-loading';
+    empty.textContent = '空目录';
+    children.replaceChildren(empty);
+  } else {
+    ordered.forEach((element, index) => {
+      if (children.children[index] !== element) {
+        children.insertBefore(element, children.children[index] || null);
+      }
+    });
+  }
+  children.dataset.loaded = 'true';
+  updateReaderActiveRow();
+  return true;
+}
+
+// 收集指定仓库中已加载的目录行；传入 paths 时选择每条变更路径最深的已加载目录，
+// 并在目录自身变化时补充其最近的已加载祖先目录，最后按层级从浅到深排序。
+// 输入：repositoryIndex 仓库索引、paths 可选的变更路径集合；输出：已加载目录行数组。
+function collectLoadedReaderDirectoryRows(repositoryIndex, paths = null) {
+  const pathList = paths ? [...paths] : null;
+  const rows = [];
+  for (const row of readerTree.querySelectorAll('.reader-tree-row')) {
+    if (row.dataset.repositoryIndex !== String(repositoryIndex)) continue;
+    if (row.classList.contains('reader-tree-file')) continue;
+    const children = row.nextElementSibling;
+    if (!children?.classList?.contains('reader-tree-children')) continue;
+    if (children.dataset.loaded !== 'true') continue;
+    rows.push(row);
+  }
+  const selected = new Set();
+  if (!pathList) {
+    for (const row of rows) selected.add(row);
+  } else {
+    for (const path of pathList) {
+      let deepest = null;
+      let deepestLength = -1;
+      for (const row of rows) {
+        const treePath = row.dataset.treePath || '';
+        if (treePath && path !== treePath && !path.startsWith(`${treePath}/`)) continue;
+        if (treePath.length > deepestLength) {
+          deepest = row;
+          deepestLength = treePath.length;
+        }
+      }
+      if (!deepest) continue;
+      selected.add(deepest);
+      const treePath = deepest.dataset.treePath || '';
+      if (!treePath || path !== treePath) continue;
+      let ancestor = null;
+      let ancestorLength = -1;
+      for (const row of rows) {
+        if (row === deepest) continue;
+        const candidate = row.dataset.treePath || '';
+        if (candidate && !treePath.startsWith(`${candidate}/`)) continue;
+        if (candidate.length > ancestorLength) {
+          ancestor = row;
+          ancestorLength = candidate.length;
+        }
+      }
+      if (ancestor) selected.add(ancestor);
+    }
+  }
+  return [...selected].sort((left, right) => (
+    String(left.dataset.treePath || '').length - String(right.dataset.treePath || '').length
+  ));
+}
+
+// 清空尚未执行的自动刷新队列与定时器，避免切换空间后刷新旧文件树。
+// 输入：无；输出：无。
+function clearReaderTreeRefreshQueue() {
+  if (readerTreeRefreshTimer !== null) {
+    clearTimeout(readerTreeRefreshTimer);
+    readerTreeRefreshTimer = null;
+  }
+  pendingReaderTreeChanges.clear();
+}
+
+// 执行已排队的文件变化刷新，逐个重载受影响的已加载目录。
+// 输入：无；输出：Promise。
+async function flushReaderTreeRefresh() {
+  if (pendingReaderTreeChanges.size === 0) return;
+  const groups = [...pendingReaderTreeChanges.entries()];
+  pendingReaderTreeChanges.clear();
+  const space = activeSpace;
+  if (!space || spaceView.hidden) return;
+  for (const [repositoryIndex, paths] of groups) {
+    const rows = collectLoadedReaderDirectoryRows(repositoryIndex, paths);
+    for (const row of rows) {
+      const children = row.nextElementSibling;
+      await reloadReaderDirectory(row, children, repositoryIndex, row.dataset.treePath || '');
+    }
+  }
+}
+
+// 把主进程推送的文件变化按仓库与路径聚合后安排一次延迟刷新。
+// 输入：changes 数组，元素为 { repositoryIndex, path }；输出：无。
+function scheduleReaderTreeRefresh(changes) {
+  if (!Array.isArray(changes)) return;
+  for (const change of changes) {
+    const repositoryIndex = Number(change?.repositoryIndex);
+    const relativePath = typeof change?.path === 'string' ? change.path : '';
+    if (!Number.isInteger(repositoryIndex) || repositoryIndex < 0 || !relativePath) continue;
+    if (!pendingReaderTreeChanges.has(repositoryIndex)) {
+      pendingReaderTreeChanges.set(repositoryIndex, new Set());
+    }
+    pendingReaderTreeChanges.get(repositoryIndex).add(relativePath);
+  }
+  if (pendingReaderTreeChanges.size === 0) return;
+  if (readerTreeRefreshTimer !== null) clearTimeout(readerTreeRefreshTimer);
+  readerTreeRefreshTimer = setTimeout(() => {
+    readerTreeRefreshTimer = null;
+    void flushReaderTreeRefresh();
+  }, READER_TREE_REFRESH_DELAY_MS);
+}
+
+// 手动刷新文件树：重载所有已加载目录，可选显示成功提示。
+// 输入：options.notify 是否显示“文件树已刷新。”；输出：Promise。
+async function refreshAllLoadedReaderDirectories(options = {}) {
+  const space = activeSpace;
+  if (!space || spaceView.hidden) return;
+  const repositories = Array.isArray(space.repositories) ? space.repositories : [];
+  for (let repositoryIndex = 0; repositoryIndex < repositories.length; repositoryIndex += 1) {
+    const rows = collectLoadedReaderDirectoryRows(repositoryIndex);
+    for (const row of rows) {
+      const children = row.nextElementSibling;
+      await reloadReaderDirectory(row, children, repositoryIndex, row.dataset.treePath || '');
+    }
+  }
+  if (options.notify && activeSpace === space) {
+    showReaderTreeStatus('文件树已刷新。', { success: true });
+    readerTreeStatusTimer = setTimeout(() => showReaderTreeStatus(''), 2000);
+  }
+}
+
+// 窗口重新获得焦点或从隐藏恢复时兜底刷新已加载目录，弥补后台监听遗漏。
+// 输入：无；输出：无。
+function refreshReaderTreeOnFocus() {
+  if (!activeSpace || spaceView.hidden || document.visibilityState === 'hidden') return;
+  const now = Date.now();
+  if (now - readerTreeFocusRefreshAt < READER_TREE_FOCUS_REFRESH_INTERVAL_MS) return;
+  readerTreeFocusRefreshAt = now;
+  void refreshAllLoadedReaderDirectories();
 }
 
 // 渲染仓库根节点；第一个仓库默认展开，便于直接开始阅读。
@@ -5477,15 +5714,25 @@ function renderWorkspaceTerminalPaneTabs() {
   });
 }
 
-// 在右键位置打开终端窗格菜单并隐藏其他菜单；任意可见窗格启用向右分屏，未分屏时禁用取消分屏。
-// 输入：event 右键事件、sessionId 终端会话标识；输出：无。
-function openTerminalTabMenu(event, sessionId) {
+// 在右键位置打开终端菜单并隐藏其他菜单；从窗格内容右键时显示复制/粘贴/全选并禁用无选区复制。
+// 输入：event 右键事件、sessionId 终端会话标识、options.fromPane 是否来自终端内容；输出：无。
+function openTerminalTabMenu(event, sessionId, options = {}) {
   event.preventDefault();
   closeTerminalProjectMenu();
   hideReaderTabMenu();
   hideReaderSymbolMenu();
   hideReaderTreeMenu();
   terminalTabMenuSessionId = sessionId;
+  const fromPane = Boolean(options.fromPane);
+  for (const element of workspaceTerminalTabMenu.querySelectorAll('[data-terminal-menu-source="pane"]')) {
+    element.hidden = !fromPane;
+  }
+  const session = terminalSessions.find((item) => item.id === sessionId);
+  terminalTabMenuSelection = fromPane ? (session?.terminal?.getSelection?.() || '') : '';
+  const copyButton = workspaceTerminalTabMenu.querySelector('[data-terminal-tab-action="copy"]');
+  if (copyButton) {
+    copyButton.disabled = !terminalTabMenuSelection;
+  }
   const inPane = terminalPaneSessionIds.includes(sessionId);
   workspaceTerminalTabMenu.querySelector('[data-terminal-tab-action="split-right"]').disabled = !inPane;
   workspaceTerminalTabMenu.querySelector('[data-terminal-tab-action="unsplit"]').disabled = !terminalSplitEnabled
@@ -5498,11 +5745,222 @@ function openTerminalTabMenu(event, sessionId) {
   workspaceTerminalTabMenu.style.top = `${Math.max(8, top)}px`;
 }
 
+// 拷贝当前终端选区文本到系统剪贴板，优先使用打开菜单时的选区快照并在失败时提示。
+// 输入：session 终端会话、selectionSnapshot 可选选区快照；输出：Promise。
+async function copyTerminalSelection(session, selectionSnapshot = '') {
+  if (!session || !terminalSessions.includes(session)) return;
+  const selection = selectionSnapshot || session.terminal.getSelection();
+  if (!selection) {
+    setTerminalStatus('请先选中要复制的内容。');
+    return;
+  }
+  try {
+    const result = await window.whyWeave.copyText(selection);
+    if (!result?.ok) throw new Error(result?.message || '');
+    setTerminalStatus('');
+    if (workspaceTerminal.hidden) return;
+    if (terminalSessions.includes(session)) session.terminal.focus();
+  } catch (error) {
+    setTerminalStatus(error?.message || '复制失败，请重试。');
+  }
+}
+
+// 读取系统剪贴板文本并粘贴到当前终端，失败或会话已结束时通过状态栏提示。
+// 输入：session 终端会话；输出：Promise。
+async function pasteIntoTerminal(session) {
+  if (!session || !terminalSessions.includes(session)) return;
+  let result;
+  try {
+    result = await window.whyWeave.readClipboardText();
+  } catch {
+    result = { ok: false, message: '读取剪贴板失败，请重试。' };
+  }
+  if (!terminalSessions.includes(session)) return;
+  if (!result?.ok) {
+    setTerminalStatus(result?.message || '读取剪贴板失败，请重试。');
+    return;
+  }
+  if (!result.text) return;
+  if (session.exited) {
+    setTerminalStatus('终端进程已退出，点击“重启”可重新打开。');
+    return;
+  }
+  try {
+    session.terminal.paste(result.text);
+  } catch {
+    setTerminalStatus('粘贴失败，请重试。');
+    return;
+  }
+  if (!workspaceTerminal.hidden) session.terminal.focus();
+}
+
+// 判断拖拽事件数据中是否包含文件，用于过滤普通文本或应用内拖拽。
+// 输入：event 拖拽事件；输出：是否包含文件。
+function dragEventHasFiles(event) {
+  return Array.from(event?.dataTransfer?.types || []).includes('Files');
+}
+
+// 将 file:// URI 转换为当前平台的本地文件路径，非文件 URI 或无法解码时返回空字符串。
+// 输入：uri 原始 URI；输出：本地路径字符串或空字符串。
+function fileUriToLocalPath(uri) {
+  if (typeof uri !== 'string' || !uri.trim()) return '';
+  let url;
+  try {
+    url = new URL(uri.trim());
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'file:') return '';
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname || '');
+  } catch {
+    return '';
+  }
+  if (window.whyWeave?.platform !== 'win32') return pathname;
+  if (url.hostname && url.hostname !== 'localhost') {
+    return `\\\\${url.hostname}${pathname.replace(/\//g, '\\')}`;
+  }
+  return pathname.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
+}
+
+// 从拖拽数据中解析本地文件路径，优先使用 webUtils，缺失时回退到 File.path 与 text/uri-list。
+// 输入：dataTransfer 拖拽数据传输对象；输出：去重后的本地路径数组。
+function getDroppedFilePaths(dataTransfer) {
+  const paths = [];
+  const seen = new Set();
+  const resolver = window.whyWeave?.getPathForFile;
+  const appendPath = (value) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    paths.push(value);
+  };
+  for (const file of Array.from(dataTransfer?.files || [])) {
+    let filePath = '';
+    if (typeof resolver === 'function') {
+      try {
+        filePath = resolver(file) || '';
+      } catch {
+        filePath = '';
+      }
+    }
+    if (!filePath && typeof file?.path === 'string') filePath = file.path;
+    appendPath(filePath);
+  }
+  if (paths.length === 0 && typeof dataTransfer?.getData === 'function') {
+    let uriList = '';
+    try {
+      uriList = dataTransfer.getData('text/uri-list') || '';
+    } catch {
+      uriList = '';
+    }
+    for (const line of uriList.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      appendPath(fileUriToLocalPath(trimmed));
+    }
+  }
+  return paths;
+}
+
+// 按命令行习惯格式化单个拖入路径，包含空白或 shell 特殊字符时用双引号包裹。
+// 输入：filePath 本地文件路径；输出：格式化后的路径片段。
+function formatDroppedPathForTerminal(filePath) {
+  if (typeof filePath !== 'string' || !filePath) return '';
+  if (!/[\s"'`$&|<>^(){}%!;,=]/.test(filePath)) return filePath;
+  return `"${filePath.replace(/"/g, '\\"')}"`;
+}
+
+// 将多个拖入路径拼接为终端输入文本，路径之间以空格分隔并在末尾保留一个空格。
+// 输入：paths 本地路径数组；输出：可插入终端输入行的文本。
+function formatDroppedFilesInput(paths) {
+  const parts = paths.map(formatDroppedPathForTerminal).filter(Boolean);
+  if (parts.length === 0) return '';
+  return `${parts.join(' ')} `;
+}
+
+// 清除所有终端窗格上的文件拖入高亮状态。
+// 输入：无；输出：无。
+function clearTerminalFileDropTargets() {
+  document.querySelectorAll('.workspace-terminal-pane.is-file-drop-target').forEach((pane) => {
+    pane.classList.remove('is-file-drop-target');
+  });
+}
+
+// 将拖入的本地文件路径插入指定终端会话的输入行且不自动回车，失败时通过状态栏提示。
+// 输入：session 终端会话、dataTransfer 拖拽数据传输对象；输出：无。
+function insertDroppedFilesIntoTerminal(session, dataTransfer) {
+  if (!session || !terminalSessions.includes(session)) return;
+  const paths = getDroppedFilePaths(dataTransfer);
+  activateTerminalSession(session.id);
+  if (!terminalSessions.includes(session)) return;
+  if (session.exited) {
+    setTerminalStatus('终端进程已退出，点击“重启”可重新打开。');
+    return;
+  }
+  const input = formatDroppedFilesInput(paths);
+  if (!input) {
+    setTerminalStatus('无法读取拖入文件的路径，请重试。');
+    return;
+  }
+  try {
+    session.terminal.paste(input);
+  } catch {
+    setTerminalStatus('粘贴失败，请重试。');
+    return;
+  }
+  if (!workspaceTerminal.hidden) session.terminal.focus();
+}
+
+// 为终端窗格绑定文件拖拽事件，提供高亮反馈并在落下时将文件路径写入对应会话输入行。
+// 输入：pane 窗格元素、session 终端会话；输出：无。
+function bindTerminalPaneFileDrop(pane, session) {
+  let dragDepth = 0;
+  const resetHighlight = () => {
+    dragDepth = 0;
+    pane.classList.remove('is-file-drop-target');
+  };
+  pane.addEventListener('dragenter', (event) => {
+    if (!dragEventHasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth += 1;
+    pane.classList.add('is-file-drop-target');
+  }, true);
+  pane.addEventListener('dragover', (event) => {
+    if (!dragEventHasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  }, true);
+  pane.addEventListener('dragleave', (event) => {
+    if (!dragEventHasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) pane.classList.remove('is-file-drop-target');
+  }, true);
+  pane.addEventListener('drop', (event) => {
+    if (!dragEventHasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resetHighlight();
+    insertDroppedFilesIntoTerminal(session, event.dataTransfer);
+  }, true);
+}
+
+// 选中当前终端缓冲区的全部内容并恢复终端焦点。
+// 输入：session 终端会话；输出：无。
+function selectAllTerminalContent(session) {
+  if (!session || !terminalSessions.includes(session)) return;
+  session.terminal.selectAll();
+  if (!workspaceTerminal.hidden) session.terminal.focus();
+}
+
 // 收起终端窗格右键菜单并清除目标会话。
 // 输入：无；输出：无。
 function hideTerminalTabMenu() {
   workspaceTerminalTabMenu.hidden = true;
   terminalTabMenuSessionId = null;
+  terminalTabMenuSelection = '';
 }
 
 // 根据当前会话列表同步标签栏、分屏顶部窗格标签列、多窗格显隐与顺序、窗格标题栏、焦点状态以及命令与路径信息。
@@ -6092,9 +6550,14 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     const paneIndex = terminalPaneSessionIds.indexOf(sessionId);
     if (paneIndex >= 0) focusTerminalPane(paneIndex);
   };
-  pane.addEventListener('contextmenu', (event) => openTerminalTabMenu(event, sessionId), true);
+  pane.addEventListener(
+    'contextmenu',
+    (event) => openTerminalTabMenu(event, sessionId, { fromPane: true }),
+    true,
+  );
   pane.addEventListener('pointerdown', focusPaneFromSession);
   pane.addEventListener('focusin', focusPaneFromSession);
+  bindTerminalPaneFileDrop(pane, session);
   try {
     fitAddon.fit();
   } catch {
@@ -6944,6 +7407,10 @@ async function renderSpaceView(space) {
     resetWorkspaceTerminal();
     renderProjectDiffRepoOptions(space);
     renderReaderRepositories(space);
+    if (typeof window.whyWeave?.watchReaderSpace === 'function') {
+      void window.whyWeave.watchReaderSpace({ spaceDirectoryName: space.directoryName })
+        .catch(() => {});
+    }
     welcomeView.hidden = true;
     spaceView.hidden = false;
     await restoreSpaceViewLocation(space, restoreToken);
@@ -6958,6 +7425,10 @@ async function renderSpaceView(space) {
 
 function showWelcomeView() {
   flushNavigationStateSave();
+  clearReaderTreeRefreshQueue();
+  if (typeof window.whyWeave?.unwatchReaderSpace === 'function') {
+    void window.whyWeave.unwatchReaderSpace().catch(() => {});
+  }
   spaceView.hidden = true;
   welcomeView.hidden = false;
   document.title = 'WhyWeave';
@@ -8185,10 +8656,21 @@ workspaceViewButtons.forEach((button) => {
 workspaceTerminalTabMenu.addEventListener('click', (event) => {
   const button = event.target.closest('[data-terminal-tab-action]');
   if (!button || button.disabled) return;
+  const action = button.dataset.terminalTabAction;
   const sessionId = terminalTabMenuSessionId;
-  if (button.dataset.terminalTabAction === 'split-right' && sessionId) {
+  if (action === 'copy' || action === 'paste' || action === 'select-all') {
+    const session = terminalSessions.find((session) => session.id === sessionId);
+    const selection = terminalTabMenuSelection;
+    hideTerminalTabMenu();
+    if (!session) return;
+    if (action === 'copy') void copyTerminalSelection(session, selection);
+    else if (action === 'paste') void pasteIntoTerminal(session);
+    else selectAllTerminalContent(session);
+    return;
+  }
+  if (action === 'split-right' && sessionId) {
     void splitTerminalTabRight(sessionId);
-  } else if (button.dataset.terminalTabAction === 'unsplit') {
+  } else if (action === 'unsplit') {
     hideTerminalTabMenu();
     if (sessionId) activateTerminalSession(sessionId);
     disableTerminalSplit();
@@ -8352,6 +8834,29 @@ document.addEventListener('keydown', (event) => {
 });
 
 readerTree.addEventListener('scroll', hideReaderTreeMenu);
+readerRefreshButton.addEventListener('click', () => {
+  void refreshAllLoadedReaderDirectories({ notify: true });
+});
+if (typeof window.whyWeave.onReaderFilesChanged === 'function') {
+  window.whyWeave.onReaderFilesChanged((payload) => {
+    if (!activeSpace || spaceView.hidden) return;
+    if (!payload || payload.spaceDirectoryName !== activeSpace.directoryName) return;
+    scheduleReaderTreeRefresh(payload.changes);
+  });
+}
+window.addEventListener('focus', refreshReaderTreeOnFocus);
+document.addEventListener('dragover', (event) => {
+  if (dragEventHasFiles(event)) event.preventDefault();
+});
+document.addEventListener('drop', (event) => {
+  if (!dragEventHasFiles(event)) return;
+  event.preventDefault();
+  clearTerminalFileDropTargets();
+});
+window.addEventListener('dragend', clearTerminalFileDropTargets);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshReaderTreeOnFocus();
+});
 window.addEventListener('resize', () => {
   hideReaderTabMenu();
   hideTerminalTabMenu();

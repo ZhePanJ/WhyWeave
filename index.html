@@ -829,6 +829,18 @@
                   <span class="reader-explorer-tools">
                     <button
                       class="reader-reveal-button"
+                      id="reader-refresh"
+                      type="button"
+                      title="刷新文件树"
+                      aria-label="刷新文件树"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                        <path d="M21 3v6h-6" />
+                      </svg>
+                    </button>
+                    <button
+                      class="reader-reveal-button"
                       id="reader-reveal"
                       type="button"
                       title="定位当前文件"
@@ -1384,6 +1396,10 @@
                 </div>
               </header>
               <div class="workspace-terminal-tab-menu" id="workspace-terminal-tab-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-terminal-tab-action="copy" data-terminal-menu-source="pane">复制</button>
+                <button type="button" role="menuitem" data-terminal-tab-action="paste" data-terminal-menu-source="pane">粘贴</button>
+                <button type="button" role="menuitem" data-terminal-tab-action="select-all" data-terminal-menu-source="pane">全选</button>
+                <div class="workspace-terminal-tab-menu-divider" data-terminal-menu-source="pane" role="separator"></div>
                 <button type="button" role="menuitem" data-terminal-tab-action="split-right">向右分屏</button>
                 <button type="button" role="menuitem" data-terminal-tab-action="unsplit">取消分屏</button>
               </div>

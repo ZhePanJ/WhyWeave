@@ -47,6 +47,7 @@ const {
 } = require('./inference/provider');
 const { IndexService } = require('./code-index/service');
 const { createIndexHandlers } = require('./code-index/ipc');
+const { ReaderSpaceWatcher } = require('./reader-watcher');
 const {
   registerTerminalIpc,
   disposeAllTerminals,
@@ -1262,9 +1263,56 @@ ipcMain.on('app:relaunch', () => {
 ipcMain.handle('spaces:remove', (event, payload) => (
   removeProjectSpace(event, payload?.directoryName, payload?.name)
 ));
+let readerSpaceWatcher = null;
+let readerWatchRequestToken = 0;
+
+// 延迟创建阅读器文件监听器，把变更批量广播给所有窗口用于自动刷新文件树。
+// 输入：无；输出：ReaderSpaceWatcher 实例。
+function getReaderSpaceWatcher() {
+  if (!readerSpaceWatcher) {
+    readerSpaceWatcher = new ReaderSpaceWatcher({
+      onChange: (payload) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          if (!window.isDestroyed()) window.webContents.send('reader:files-changed', payload);
+        }
+      },
+    });
+  }
+  return readerSpaceWatcher;
+}
+
+// 校验项目空间并启动其仓库文件监听；异步读取期间若已切换空间或取消监听则放弃启动。
+// 输入：payload.spaceDirectoryName 项目空间目录名；输出：Promise<{ ok, message? }>。
+async function watchReaderSpace(payload) {
+  const token = ++readerWatchRequestToken;
+  const spaceDirectoryName = payload?.spaceDirectoryName;
+  if (!isSafeSpaceDirectoryName(spaceDirectoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  let metadata;
+  try {
+    metadata = await readSpaceMetadata(path.join(getSpacesDirectory(), spaceDirectoryName));
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+  if (token !== readerWatchRequestToken) return { ok: true, canceled: true };
+  getReaderSpaceWatcher().start(spaceDirectoryName, metadata.repositories);
+  return { ok: true };
+}
+
+// 停止阅读器文件监听并递增请求令牌，使进行中的异步启动失效。
+// 输入：无；输出：{ ok: true }。
+function unwatchReaderSpace() {
+  readerWatchRequestToken += 1;
+  getReaderSpaceWatcher().stop();
+  return { ok: true };
+}
+
 ipcMain.handle('reader:list-directory', (_event, payload) => listReaderDirectory(payload));
 ipcMain.handle('reader:read-file', (_event, payload) => readReaderFile(payload));
 ipcMain.handle('reader:open-in-folder', (_event, payload) => openReaderTargetInFolder(payload));
+ipcMain.handle('reader:watch-space', (_event, payload) => watchReaderSpace(payload));
+ipcMain.handle('reader:unwatch-space', () => unwatchReaderSpace());
 ipcMain.handle('app:copy-text', (_event, text) => {
   if (typeof text !== 'string' || text.length > 32768) {
     return { ok: false, message: '复制内容无效。' };
@@ -1274,6 +1322,17 @@ ipcMain.handle('app:copy-text', (_event, text) => {
     return { ok: true };
   } catch (error) {
     return { ok: false, message: `复制失败：${error.message}` };
+  }
+});
+ipcMain.handle('app:read-clipboard-text', () => {
+  try {
+    const text = clipboard.readText();
+    if (typeof text !== 'string' || text.length > 32768) {
+      return { ok: false, message: '剪贴板内容过长或无效，无法粘贴。' };
+    }
+    return { ok: true, text };
+  } catch (error) {
+    return { ok: false, message: `读取剪贴板失败：${error.message}` };
   }
 });
 ipcMain.handle('changes:list', (_event, directoryName) => listSpaceChanges(directoryName));
@@ -1783,6 +1842,10 @@ app.on('before-quit', (event) => {
     quitApproved = true;
   }
   disposeAllTerminals();
+  if (readerSpaceWatcher) {
+    readerSpaceWatcher.stop();
+    readerSpaceWatcher = null;
+  }
   if (intentRuntimeInstance) {
     intentRuntimeInstance.dispose();
     intentRuntimeInstance = null;
