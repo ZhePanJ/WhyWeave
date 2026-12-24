@@ -304,6 +304,7 @@ if (openWelcomeOnStartup) {
 }
 let readerPaneEditors = { primary: null };
 let monacoLoadPromise = null;
+const TERMINAL_OUTPUT_BATCH_MS = 24;
 let terminalSessions = [];
 let activeTerminalId = null;
 let terminalSplitEnabled = false;
@@ -317,6 +318,7 @@ let terminalLauncherScope = 'global';
 let terminalLauncherEditingId = null;
 let terminalLauncherEntries = { global: [], space: [] };
 let terminalLauncherBusy = false;
+let terminalMenuBusy = false;
 let readerRequestToken = 0;
 let openReaderTabs = [];
 let readerPaneIds = ['primary'];
@@ -426,7 +428,7 @@ const CHANGE_EMPTY_HIDDEN_ONLY = '没有可展示的代码变更记录；纯讨�
 const PROJECT_DIFF_STATUS_LABELS = {
   A: '新增',
   M: '修改',
-  D: '删除',
+  D: '已删除',
   R: '重命名',
   C: '复制',
   T: '类型变更',
@@ -768,7 +770,7 @@ function describeGitStatus(status) {
   if (!code) return '变更';
   if (code === '??') return '新增';
   if (code.startsWith('R')) return '重命名';
-  if (code.includes('D')) return '删除';
+  if (code.includes('D')) return '已删除';
   if (code.includes('A')) return '新增';
   if (code.includes('M')) return '修改';
   return '变更';
@@ -6219,7 +6221,7 @@ function appendTerminalMenuHeading(label) {
   workspaceTerminalMenu.append(heading);
 }
 
-// 根据项目仓库与快捷命令生成终端启动菜单，点击仓库打开根目录终端，点击快捷命令执行脚本。
+// 根据项目仓库与快捷命令生成终端启动菜单，点击仓库打开根目录终端，点击快捷命令执行脚本，并提供快捷命令的编辑与删除入口。
 // 输入：menuState { global, space, quickCommandsSupported }；输出：无。
 function renderTerminalProjectMenu(menuState = {}) {
   workspaceTerminalMenu.replaceChildren();
@@ -6270,10 +6272,12 @@ function renderTerminalProjectMenu(menuState = {}) {
   const quickItems = [
     ...(Array.isArray(menuState.global) ? menuState.global : []).map((launcher) => ({
       launcher,
+      scope: 'global',
       scopeLabel: '全局',
     })),
     ...(Array.isArray(menuState.space) ? menuState.space : []).map((launcher) => ({
       launcher,
+      scope: 'space',
       scopeLabel: '当前空间',
     })),
   ];
@@ -6283,7 +6287,10 @@ function renderTerminalProjectMenu(menuState = {}) {
     empty.textContent = '暂无快捷命令。';
     workspaceTerminalMenu.append(empty);
   } else {
-    quickItems.forEach(({ launcher, scopeLabel }) => {
+    quickItems.forEach(({ launcher, scope, scopeLabel }) => {
+      const row = document.createElement('div');
+      row.className = 'workspace-terminal-quick-row';
+      row.setAttribute('role', 'none');
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'workspace-terminal-menu-item workspace-terminal-quick-item';
@@ -6306,7 +6313,32 @@ function renderTerminalProjectMenu(menuState = {}) {
         closeTerminalProjectMenu();
         void openTerminalForQuickCommand(launcher);
       });
-      workspaceTerminalMenu.append(item);
+      const actions = document.createElement('div');
+      actions.className = 'workspace-terminal-quick-actions';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'workspace-terminal-quick-action';
+      edit.setAttribute('role', 'menuitem');
+      edit.textContent = '编辑';
+      edit.title = '编辑快捷命令 ' + launcher.name;
+      edit.setAttribute('aria-label', '编辑快捷命令 ' + launcher.name);
+      edit.addEventListener('click', () => {
+        closeTerminalProjectMenu();
+        void openTerminalLaunchersModal({ scope, editingId: launcher.id });
+      });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'workspace-terminal-quick-action is-danger';
+      remove.setAttribute('role', 'menuitem');
+      remove.textContent = '删除';
+      remove.title = '删除快捷命令 ' + launcher.name;
+      remove.setAttribute('aria-label', '删除快捷命令 ' + launcher.name);
+      remove.addEventListener('click', () => {
+        void deleteTerminalLauncherFromMenu(scope, launcher);
+      });
+      actions.append(edit, remove);
+      row.append(item, actions);
+      workspaceTerminalMenu.append(row);
     });
   }
   const manage = document.createElement('button');
@@ -6346,6 +6378,44 @@ async function toggleTerminalProjectMenu() {
   workspaceTerminalMenu.hidden = false;
   workspaceTerminalNew.setAttribute('aria-expanded', 'true');
   workspaceTerminalMenu.querySelector('button')?.focus();
+}
+
+// 从终端启动菜单直接删除指定作用域的快捷命令，成功后重新读取并刷新菜单。
+// 输入：scope 作用域 'global' 或 'space'、launcher 快捷命令条目；输出：删除完成后的 Promise。
+async function deleteTerminalLauncherFromMenu(scope, launcher) {
+  if (terminalMenuBusy || typeof launcher?.id !== 'string' || !launcher.id) return;
+  const spaceDirectoryName = scope === 'space' ? activeSpace?.directoryName : undefined;
+  const spaceSnapshot = activeSpace?.directoryName || null;
+  terminalMenuBusy = true;
+  try {
+    const result = await window.whyWeave?.deleteTerminalLauncher?.({
+      scope,
+      spaceDirectoryName,
+      id: launcher.id,
+    });
+    if (!result?.ok) {
+      setTerminalStatus(result?.message || '删除快捷命令失败，请重试。');
+      return;
+    }
+    const [globalResult, spaceResult] = await Promise.all([
+      fetchTerminalLaunchers('global'),
+      fetchTerminalLaunchers('space'),
+    ]);
+    if (!activeSpace || (activeSpace.directoryName || null) !== spaceSnapshot) return;
+    if (!globalResult.ok && !spaceResult.ok) {
+      setTerminalStatus(globalResult.message);
+      return;
+    }
+    renderTerminalProjectMenu({
+      global: globalResult.launchers,
+      space: spaceResult.launchers,
+      quickCommandsSupported: isTerminalLaunchersSupported(),
+    });
+  } catch {
+    setTerminalStatus('删除快捷命令失败，请重试。');
+  } finally {
+    terminalMenuBusy = false;
+  }
 }
 
 // 聚焦分屏中的指定窗格，并同步当前会话、状态提示与终端焦点。
@@ -6442,7 +6512,7 @@ async function requestCloseTerminalSession(sessionId) {
   }
 }
 
-// 关闭并移除单个终端会话，同步清理分屏窗格；关闭左侧窗格后其右侧窗格顺序左移，仅剩一个窗格时收起分屏。
+// 关闭并移除单个终端会话，清理待写入输出并同步清理分屏窗格；关闭左侧窗格后其右侧窗格顺序左移，仅剩一个窗格时收起分屏。
 // 输入：id 会话标识、options.silent 为 true 时跳过焦点与状态恢复；输出：是否找到并关闭会话。
 function disposeTerminalSession(id, options = {}) {
   const index = terminalSessions.findIndex((session) => session.id === id);
@@ -6453,6 +6523,11 @@ function disposeTerminalSession(id, options = {}) {
     clearTimeout(session.resizeTimer);
     session.resizeTimer = null;
   }
+  if (session.outputFlushTimer !== null) {
+    clearTimeout(session.outputFlushTimer);
+    session.outputFlushTimer = null;
+  }
+  session.pendingOutput = '';
   try {
     window.whyWeave?.disposeTerminal?.({ id: session.id });
   } catch {
@@ -6607,6 +6682,8 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     firstDataLogged: false,
     quickCommand,
     resizeTimer: null,
+    pendingOutput: '',
+    outputFlushTimer: null,
     webglAddon: null,
   };
   terminalSessions.push(session);
@@ -6832,6 +6909,15 @@ function renderTerminalLaunchersList() {
     script.textContent = String(launcher.script || '').split('\n')[0];
     main.append(name, script);
     main.addEventListener('click', () => selectTerminalLauncherForEdit(launcher.id));
+    const actions = document.createElement('div');
+    actions.className = 'terminal-launcher-item-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'terminal-launcher-item-edit';
+    edit.textContent = '编辑';
+    edit.title = `编辑快捷命令 ${launcher.name}`;
+    edit.setAttribute('aria-label', `编辑快捷命令 ${launcher.name}`);
+    edit.addEventListener('click', () => selectTerminalLauncherForEdit(launcher.id));
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'terminal-launcher-item-delete';
@@ -6841,7 +6927,8 @@ function renderTerminalLaunchersList() {
     remove.addEventListener('click', () => {
       void deleteTerminalLauncherById(launcher.id);
     });
-    item.append(main, remove);
+    actions.append(edit, remove);
+    item.append(main, actions);
     terminalLaunchersList.append(item);
   }
 }
@@ -6876,19 +6963,20 @@ function setTerminalLauncherScope(scope) {
   renderTerminalLaunchersList();
 }
 
-// 打开快捷命令管理弹窗，并行加载全局与当前项目空间的快捷命令列表。
-// 输入：无；输出：加载完成后的 Promise。
-async function openTerminalLaunchersModal() {
+// 打开快捷命令管理弹窗，并行加载全局与当前项目空间的快捷命令列表，可选预选作用域并进入指定条目的编辑状态。
+// 输入：options.scope 初始作用域 'global' 或 'space'（默认 'global'）、options.editingId 待编辑条目标识；输出：加载完成后的 Promise。
+async function openTerminalLaunchersModal(options = {}) {
   if (!activeSpace) return;
   if (!isTerminalLaunchersSupported()) {
     setTerminalStatus('当前平台不支持终端快捷命令。');
     return;
   }
+  const requestedScope = options?.scope === 'space' ? 'space' : 'global';
   terminalLaunchersModal.hidden = false;
   terminalLauncherEntries = { global: [], space: [] };
-  terminalLauncherScope = 'global';
+  terminalLauncherScope = requestedScope;
   terminalLaunchersScopeButtons.forEach((button) => {
-    const active = button.dataset.launcherScope === 'global';
+    const active = button.dataset.launcherScope === requestedScope;
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', active ? 'true' : 'false');
   });
@@ -6901,9 +6989,15 @@ async function openTerminalLaunchersModal() {
   if (terminalLaunchersModal.hidden) return;
   terminalLauncherEntries.global = globalResult.launchers;
   terminalLauncherEntries.space = spaceResult.launchers;
-  if (!globalResult.ok) setTerminalLauncherStatus(globalResult.message);
+  const activeResult = requestedScope === 'space' ? spaceResult : globalResult;
+  if (!activeResult.ok) setTerminalLauncherStatus(activeResult.message);
   renderTerminalLaunchersList();
-  terminalLauncherNameInput.focus();
+  const editingId = typeof options?.editingId === 'string' ? options.editingId : '';
+  if (editingId && getTerminalLauncherEntries().some((item) => item.id === editingId)) {
+    selectTerminalLauncherForEdit(editingId);
+  } else {
+    terminalLauncherNameInput.focus();
+  }
 }
 
 // 关闭快捷命令管理弹窗并清理临时编辑状态。
@@ -7106,7 +7200,31 @@ function resetWorkspaceTerminal() {
   hideWorkspaceTerminal();
 }
 
-// 接收主进程转发的终端输出并写入对应会话的 xterm。
+// 将一次终端输出追加到会话缓冲区，并在短暂延迟后统一写入 xterm，以合并拆分发送的 CR/LF。
+// 输入：session 终端会话、data 输出的字符串；输出：无。
+function queueTerminalOutput(session, data) {
+  session.pendingOutput += data;
+  if (session.outputFlushTimer !== null) return;
+  session.outputFlushTimer = setTimeout(() => {
+    session.outputFlushTimer = null;
+    flushTerminalOutput(session);
+  }, TERMINAL_OUTPUT_BATCH_MS);
+}
+
+// 清空会话当前缓冲的终端输出并一次性写入 xterm。
+// 输入：session 终端会话；输出：无。
+function flushTerminalOutput(session) {
+  const data = session.pendingOutput;
+  session.pendingOutput = '';
+  if (!data) return;
+  if (session.outputFlushTimer !== null) {
+    clearTimeout(session.outputFlushTimer);
+    session.outputFlushTimer = null;
+  }
+  session.terminal.write(data);
+}
+
+// 接收主进程转发的终端输出，按会话暂存后合并写入对应 xterm。
 // 输入：payload { id, data }；输出：无。
 function handleTerminalData(payload) {
   const session = terminalSessions.find((item) => item.id === payload?.id);
@@ -7119,10 +7237,10 @@ function handleTerminalData(payload) {
       pending: session.pending,
     });
   }
-  session.terminal.write(payload.data);
+  queueTerminalOutput(session, payload.data);
 }
 
-// 终端进程退出后标记对应会话不可用，按当前界面语言写入退出提示并按需更新标签状态。
+// 终端进程退出后标记对应会话不可用，先写入待处理输出再按当前界面语言写入退出提示并按需更新标签状态。
 // 输入：payload { id, exitCode, signal }；输出：无。
 function handleTerminalExit(payload) {
   const session = terminalSessions.find((item) => item.id === payload?.id);
@@ -7141,6 +7259,7 @@ function handleTerminalExit(payload) {
   const code = Number.isInteger(payload?.exitCode) ? payload.exitCode : null;
   const suffix = code === null ? '' : tr('，退出码 {0}', [code]);
   const notice = tr('[终端进程已退出{0}，点击“重启”可重新打开]', [suffix]);
+  flushTerminalOutput(session);
   session.terminal.write(`\r\n\x1b[2m${notice}\x1b[0m\r\n`);
   renderWorkspaceTerminalTabs();
   if (session.id === activeTerminalId) {
