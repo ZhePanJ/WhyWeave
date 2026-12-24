@@ -61,6 +61,7 @@
       "hook-onboarding.js",
       "capture-reader.js",
       "navigation-state.js",
+      "reader-watcher.js",
       "recent-spaces.js",
       "theme-bootstrap.js",
       "language.js",
