@@ -587,6 +587,7 @@ h1 {
 }
 
 .workspace-main {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -604,6 +605,21 @@ h1 {
   background: var(--surface-raised);
   border-top: 1px solid var(--border-default);
   box-shadow: 0 -6px 18px rgba(var(--shadow-rgb), 0.06);
+}
+
+.workspace-terminal.is-maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  border-top: none;
+  box-shadow: none;
+}
+
+.workspace-terminal.is-maximized .workspace-terminal-resizer {
+  display: none;
 }
 
 .workspace-terminal-resizer {
@@ -635,6 +651,7 @@ h1 {
 
 .workspace-terminal-head {
   position: relative;
+  z-index: 3;
   flex: 0 0 auto;
   height: 34px;
   display: flex;
@@ -714,7 +731,7 @@ h1 {
 }
 
 .workspace-terminal-pane-tabs-column:last-child {
-  padding-right: 148px;
+  padding-right: 196px;
 }
 
 .workspace-terminal-pane-tabs-column + .workspace-terminal-pane-tabs-column {

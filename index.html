@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css" />
     <script src="node_modules/@xterm/xterm/lib/xterm.js"></script>
     <script src="node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+    <script src="node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
     <script src="node_modules/monaco-editor/min/vs/loader.js"></script>
     <script src="i18n.js" defer></script>
     <script src="markdown-preview.js" defer></script>
@@ -1386,6 +1387,14 @@
                     title="重启当前终端"
                     aria-label="重启当前终端"
                   >重启</button>
+                  <button
+                    class="workspace-terminal-action"
+                    id="workspace-terminal-maximize"
+                    type="button"
+                    title="终端全屏"
+                    aria-label="终端全屏"
+                    aria-pressed="false"
+                  >全屏</button>
                   <button
                     class="workspace-terminal-action workspace-terminal-close"
                     id="workspace-terminal-close"

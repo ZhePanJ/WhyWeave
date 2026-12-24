@@ -564,14 +564,12 @@ function registerTerminalIpc(dependencies) {
     }
     const cols = normalizeDimension(payload?.cols, 2, MAX_COLS, DEFAULT_COLS);
     const rows = normalizeDimension(payload?.rows, 1, MAX_ROWS, DEFAULT_ROWS);
-    const changed = session.cols !== cols || session.rows !== rows;
+    if (session.cols === cols && session.rows === rows) return;
     try {
       session.pty.resize(cols, rows);
       session.cols = cols;
       session.rows = rows;
-      if (changed) {
-        writeTerminalLog('main', 'terminal-resize', { sessionId: session.id, cols, rows });
-      }
+      writeTerminalLog('main', 'terminal-resize', { sessionId: session.id, cols, rows });
     } catch (error) {
       writeTerminalLog('main', 'terminal-resize-failed', {
         sessionId: session.id,

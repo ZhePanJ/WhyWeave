@@ -1,7 +1,20 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+// 解析 Windows 系统版本中的构建号，供 xterm 启用 ConPTY 尺寸变化兼容逻辑；非 Windows 或解析失败返回 0。
+// 输入：无；输出：Windows 构建号整数或 0。
+function resolveWindowsBuildNumber() {
+  if (process.platform !== 'win32') return 0;
+  try {
+    const match = /(\d+)\.(\d+)\.(\d+)/.exec(process.getSystemVersion());
+    return match ? Number(match[3]) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 contextBridge.exposeInMainWorld('whyWeave', {
   platform: process.platform,
+  windowsBuildNumber: resolveWindowsBuildNumber(),
   pickRepository: () => ipcRenderer.invoke('spaces:pick-repository'),
   createSpace: (space) => ipcRenderer.invoke('spaces:create', space),
   listSpaces: () => ipcRenderer.invoke('spaces:list'),

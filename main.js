@@ -1313,23 +1313,20 @@ ipcMain.handle('reader:read-file', (_event, payload) => readReaderFile(payload))
 ipcMain.handle('reader:open-in-folder', (_event, payload) => openReaderTargetInFolder(payload));
 ipcMain.handle('reader:watch-space', (_event, payload) => watchReaderSpace(payload));
 ipcMain.handle('reader:unwatch-space', () => unwatchReaderSpace());
-ipcMain.handle('app:copy-text', (_event, text) => {
-  if (typeof text !== 'string' || text.length > 32768) {
+ipcMain.handle('app:copy-text', async (_event, text) => {
+  if (typeof text !== 'string') {
     return { ok: false, message: '复制内容无效。' };
   }
   try {
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
     return { ok: true };
   } catch (error) {
     return { ok: false, message: `复制失败：${error.message}` };
   }
 });
-ipcMain.handle('app:read-clipboard-text', () => {
+ipcMain.handle('app:read-clipboard-text', async () => {
   try {
-    const text = clipboard.readText();
-    if (typeof text !== 'string' || text.length > 32768) {
-      return { ok: false, message: '剪贴板内容过长或无效，无法粘贴。' };
-    }
+    const text = await clipboard.readText();
     return { ok: true, text };
   } catch (error) {
     return { ok: false, message: `读取剪贴板失败：${error.message}` };

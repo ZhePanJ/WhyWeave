@@ -242,6 +242,7 @@ const workspaceTerminalMeta = document.getElementById('workspace-terminal-meta')
 const workspaceTerminalShell = document.getElementById('workspace-terminal-shell');
 const workspaceTerminalCwd = document.getElementById('workspace-terminal-cwd');
 const workspaceTerminalRestart = document.getElementById('workspace-terminal-restart');
+const workspaceTerminalMaximize = document.getElementById('workspace-terminal-maximize');
 const workspaceTerminalClose = document.getElementById('workspace-terminal-close');
 const workspaceTerminalHost = document.getElementById('workspace-terminal-host');
 const workspaceTerminalEmpty = document.getElementById('workspace-terminal-empty');
@@ -309,6 +310,7 @@ let terminalSplitEnabled = false;
 let terminalActivePaneIndex = 0;
 let terminalPaneSessionIds = [];
 let terminalHeight = 280;
+let terminalMaximized = false;
 let terminalFitFrame = null;
 let terminalDragState = null;
 let terminalLauncherScope = 'global';
@@ -5513,10 +5515,33 @@ function setTerminalStatus(message) {
   workspaceTerminalStatus.hidden = !message;
 }
 
-// 将当前记录的终端高度应用到面板。
+// 将当前记录的终端高度应用到面板，全屏时清除内联高度交由样式铺满工作区。
 // 输入：无；输出：无。
 function applyTerminalHeight() {
-  workspaceTerminal.style.height = `${terminalHeight}px`;
+  workspaceTerminal.style.height = terminalMaximized ? '' : `${terminalHeight}px`;
+}
+
+// 同步终端全屏样式、按钮状态与高度设置，使面板在普通高度和覆盖工作区之间切换。
+// 输入：无；输出：无。
+function applyTerminalMaximizedState() {
+  workspaceTerminal.classList.toggle('is-maximized', terminalMaximized);
+  workspaceTerminalMaximize.setAttribute('aria-pressed', String(terminalMaximized));
+  const label = terminalMaximized ? '还原终端' : '终端全屏';
+  const text = terminalMaximized ? '还原' : '全屏';
+  workspaceTerminalMaximize.title = label;
+  workspaceTerminalMaximize.setAttribute('aria-label', label);
+  workspaceTerminalMaximize.textContent = text;
+  applyTerminalHeight();
+}
+
+// 切换终端全屏显示，切换后重新计算终端尺寸并保持当前会话焦点。
+// 输入：无；输出：无。
+function toggleWorkspaceTerminalMaximized() {
+  if (workspaceTerminal.hidden) return;
+  terminalMaximized = !terminalMaximized;
+  applyTerminalMaximizedState();
+  scheduleTerminalFit();
+  getActiveTerminalSession()?.terminal.focus();
 }
 
 // 获取当前激活的终端会话，不存在时返回 null。
@@ -5595,6 +5620,47 @@ function scheduleTerminalFit() {
   terminalFitFrame = requestAnimationFrame(() => {
     terminalFitFrame = null;
     fitTerminal();
+  });
+}
+
+// 生成 xterm 在 Windows 下所需的 PTY 兼容配置，避免尺寸变化时 ConPTY 重绘造成历史内容重复。
+// 输入：无，读取 whyWeave 暴露的平台与构建号；输出：{ backend, buildNumber } 或 null。
+function getTerminalWindowsPtyOptions() {
+  if (window.whyWeave?.platform !== 'win32') return null;
+  const buildNumber = Number(window.whyWeave?.windowsBuildNumber);
+  if (!Number.isInteger(buildNumber) || buildNumber <= 0) return null;
+  return {
+    backend: buildNumber >= 18309 ? 'conpty' : 'winpty',
+    buildNumber,
+  };
+}
+
+// 优先启用 WebGL 渲染器以消除高频重绘时的 DOM 闪烁，初始化失败或上下文丢失时回退 DOM 渲染。
+// 输入：terminal xterm 实例、session 终端会话对象；输出：无。
+function attachTerminalWebglRenderer(terminal, session) {
+  if (typeof window.WebglAddon?.WebglAddon !== 'function') return;
+  let addon = null;
+  try {
+    addon = new window.WebglAddon.WebglAddon();
+    terminal.loadAddon(addon);
+  } catch {
+    try {
+      addon?.dispose();
+    } catch {
+      // 加载失败时忽略释放错误，保留默认 DOM 渲染器。
+    }
+    session.webglAddon = null;
+    return;
+  }
+  session.webglAddon = addon;
+  addon.onContextLoss(() => {
+    if (session.webglAddon !== addon) return;
+    session.webglAddon = null;
+    try {
+      addon.dispose();
+    } catch {
+      // 上下文已丢失时忽略释放错误。
+    }
   });
 }
 
@@ -5792,6 +5858,15 @@ async function pasteIntoTerminal(session) {
     return;
   }
   if (!workspaceTerminal.hidden) session.terminal.focus();
+}
+
+// 判断键盘事件是否为终端粘贴快捷键，Windows/Linux 使用 Ctrl+V，macOS 使用 Cmd+V，忽略 Alt 组合键。
+// 输入：event 键盘事件；输出：是否为粘贴快捷键。
+function isTerminalPasteShortcut(event) {
+  if (!event || event.altKey || event.key?.toLowerCase() !== 'v') return false;
+  const isMac = window.whyWeave?.platform === 'darwin';
+  if (isMac) return event.metaKey && !event.ctrlKey;
+  return event.ctrlKey && !event.metaKey;
 }
 
 // 判断拖拽事件数据中是否包含文件，用于过滤普通文本或应用内拖拽。
@@ -6374,11 +6449,21 @@ function disposeTerminalSession(id, options = {}) {
   if (index === -1) return false;
   if (terminalTabMenuSessionId === id) hideTerminalTabMenu();
   const [session] = terminalSessions.splice(index, 1);
+  if (session.resizeTimer !== null) {
+    clearTimeout(session.resizeTimer);
+    session.resizeTimer = null;
+  }
   try {
     window.whyWeave?.disposeTerminal?.({ id: session.id });
   } catch {
     // 渲染进程即将退出时忽略 IPC 发送错误。
   }
+  try {
+    session.webglAddon?.dispose();
+  } catch {
+    // WebGL 渲染器已释放时忽略重复释放错误。
+  }
+  session.webglAddon = null;
   try {
     session.terminal.dispose();
   } catch {
@@ -6439,7 +6524,7 @@ function disposeAllWorkspaceTerminalSessions() {
   setTerminalStatus('');
 }
 
-// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令、指定显示名称，并插入或替换指定窗格；分屏时未指定窗格默认替换最左侧窗格。
+// 为当前项目空间的指定仓库创建独立终端会话，可选执行快捷命令、指定显示名称，并插入或替换指定窗格；分屏时未指定窗格默认替换最左侧窗格；终端内支持 Ctrl+V/Cmd+V 粘贴。
 // 输入：repositoryIndex 项目仓库索引，options.quickCommand 快捷命令 { name, script }，options.displayName 显示名称，options.insertPaneIndex 插入窗格索引，options.paneIndex 替换窗格索引；输出：会话对象，失败时返回 null。
 async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   const space = activeSpace;
@@ -6490,6 +6575,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   paneBody.className = 'workspace-terminal-pane-body';
   pane.append(paneHead, paneBody);
   workspaceTerminalHost.append(pane);
+  const windowsPty = getTerminalWindowsPtyOptions();
   const terminal = new window.Terminal({
     cursorBlink: true,
     fontFamily: '"SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
@@ -6498,6 +6584,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     scrollback: 5000,
     minimumContrastRatio: 4.5,
     theme: getTerminalTheme(),
+    ...(windowsPty ? { windowsPty } : {}),
   });
   const fitAddon = new window.FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
@@ -6519,6 +6606,8 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     exited: false,
     firstDataLogged: false,
     quickCommand,
+    resizeTimer: null,
+    webglAddon: null,
   };
   terminalSessions.push(session);
   if (Number.isInteger(options.insertPaneIndex)) {
@@ -6545,6 +6634,13 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
   syncWorkspaceTerminalUi();
   setTerminalStatus('');
   terminal.open(paneBody);
+  attachTerminalWebglRenderer(terminal, session);
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (!isTerminalPasteShortcut(event)) return true;
+    event.preventDefault();
+    if (event.type === 'keydown' && !event.repeat) void pasteIntoTerminal(session);
+    return false;
+  });
   const focusPaneFromSession = () => {
     if (!terminalSplitEnabled) return;
     const paneIndex = terminalPaneSessionIds.indexOf(sessionId);
@@ -6567,9 +6663,14 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     if (!terminalSessions.includes(session) || session.exited) return;
     window.whyWeave.writeTerminal({ id: sessionId, data });
   });
-  terminal.onResize(({ cols, rows }) => {
+  terminal.onResize(() => {
     if (!terminalSessions.includes(session) || !session.ready || session.exited) return;
-    window.whyWeave.resizeTerminal({ id: sessionId, cols, rows });
+    if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+    session.resizeTimer = setTimeout(() => {
+      session.resizeTimer = null;
+      if (!terminalSessions.includes(session) || !session.ready || session.exited) return;
+      window.whyWeave.resizeTerminal({ id: sessionId, cols: terminal.cols, rows: terminal.rows });
+    }, 80);
   });
   let result;
   logTerminalUiEvent('ui-terminal-create-request', {
@@ -6983,13 +7084,17 @@ async function restartWorkspaceTerminal() {
   getActiveTerminalSession()?.terminal.focus();
 }
 
-// 收起终端面板但保留后台会话，便于再次展开继续使用。
+// 收起终端面板但保留后台会话，便于再次展开继续使用；收起时退出全屏并恢复记录高度。
 // 输入：无；输出：无。
 function hideWorkspaceTerminal() {
   closeTerminalProjectMenu();
   workspaceTerminal.hidden = true;
   workspaceTerminalToggle.classList.remove('active');
   workspaceTerminalToggle.setAttribute('aria-pressed', 'false');
+  if (terminalMaximized) {
+    terminalMaximized = false;
+    applyTerminalMaximizedState();
+  }
 }
 
 // 在切换项目空间或返回欢迎页时销毁全部终端会话并收起面板。
@@ -8916,6 +9021,7 @@ workspaceTerminalClose.addEventListener('click', hideWorkspaceTerminal);
 workspaceTerminalRestart.addEventListener('click', () => {
   void restartWorkspaceTerminal();
 });
+workspaceTerminalMaximize.addEventListener('click', toggleWorkspaceTerminalMaximized);
 workspaceTerminalNew.addEventListener('click', () => {
   void toggleTerminalProjectMenu();
 });
