@@ -210,11 +210,11 @@ function createBuilderConfig(target, stagingDir) {
   return { configPath, outputDir };
 }
 
-// 输入 electron-builder CLI 路径、目标信息、选项与临时配置路径，构建安装包或未封装目录，无返回值；Linux 默认生成 AppImage。
+// 输入 electron-builder CLI 路径、目标信息、选项与临时配置路径，构建安装包或未封装目录并禁用隐式发布，无返回值；Linux 默认生成 AppImage。
 function runElectronBuilder(builderCli, target, options, configPath) {
   const args = [builderCli, '--config', configPath, target.builderFlag];
   if (!options.dir && target.platform === 'linux') args.push('AppImage');
-  args.push(`--${target.arch}`);
+  args.push('--publish', 'never', `--${target.arch}`);
   if (options.dir) args.push('--dir');
   console.log(`[3/3] 生成 ${target.platform}-${target.arch} 应用${options.dir ? '目录' : '安装包'}...`);
   runCommand(process.execPath, args, { cwd: ROOT_DIR });
