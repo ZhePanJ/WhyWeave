@@ -5,7 +5,7 @@
 const FEATURE_FLAGS = Object.freeze({
   // true：有作者自述的记录也允许手动生成代码意图推断。
   // false：仅没有作者自述的记录允许生成代码意图推断。
-  inferenceForAuthorRecords: true,
+  inferenceForAuthorRecords: false,
 });
 
 module.exports = { FEATURE_FLAGS };
