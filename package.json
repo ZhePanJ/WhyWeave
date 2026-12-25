@@ -5,6 +5,14 @@
   "license": "MIT",
   "private": true,
   "description": "WhyWeave code change understanding desktop app",
+  "author": "WhyWeave contributors",
+  "keywords": [
+    "electron",
+    "code-reading",
+    "developer-tools",
+    "ai-coding",
+    "code-intelligence"
+  ],
   "main": "main.js",
   "scripts": {
     "prestart": "npm run intent:build && npm run search:build && npm run appearance:build && npm run grammars:prepare && node scripts/prepare-electron-dev-app.js",
@@ -36,7 +44,9 @@
       "output": "dist/electron"
     },
     "mac": {
-      "icon": "build/icon.icns"
+      "icon": "build/icon.icns",
+      "identity": null,
+      "notarize": false
     },
     "win": {
       "icon": "build/icon.ico"

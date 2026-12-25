@@ -1,0 +1,44 @@
+# 创建时间：2026-12-25
+# 创建者：pj
+# 作用：收集 WhyWeave 功能建议与使用场景。
+name: Feature request
+description: Suggest a capability or improvement for WhyWeave
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        WhyWeave is a local, read-only code understanding workbench. Please describe the problem or workflow before proposing an implementation.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to understand or accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution (optional)
+      description: Describe the behavior or workflow you would like.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Existing tools, workarounds, or other approaches.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Code Reading / Search
+        - Code Index / Symbol References
+        - Change Understanding / Inference
+        - Hooks / AI Coding Integration
+        - Terminal / Quick Commands
+        - Project Spaces / Project Materials
+        - Packaging / Platform Support
+        - Documentation
+        - Other
+    validations:
+      required: true

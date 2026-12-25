@@ -1,0 +1,64 @@
+# 创建时间：2026-12-25
+# 创建者：pj
+# 作用：在 Linux runner 上构建并冒烟启动实验性 AppImage 产物，供首发前验证与下载。
+name: Linux AppImage
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux AppImage
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 xvfb xauth
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build Linux AppImage
+        run: npm run package:linux
+
+      - name: Smoke test AppImage startup
+        run: |
+          APPIMAGE="$(find dist/electron -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -n "$APPIMAGE"
+          chmod +x "$APPIMAGE"
+          set +e
+          APPIMAGE_EXTRACT_AND_RUN=1 timeout 25s xvfb-run -a "$APPIMAGE" \
+            --no-sandbox --disable-gpu \
+            --user-data-dir="$RUNNER_TEMP/whyweave-smoke" \
+            > "$RUNNER_TEMP/whyweave-smoke.log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
+            cat "$RUNNER_TEMP/whyweave-smoke.log"
+            exit 1
+          fi
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhyWeave-Linux-x64-AppImage
+          path: dist/electron/*.AppImage
+          if-no-files-found: error

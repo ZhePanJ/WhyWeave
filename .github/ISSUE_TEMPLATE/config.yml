@@ -1,0 +1,4 @@
+# 创建时间：2026-12-25
+# 创建者：pj
+# 作用：配置 GitHub Issue 模板入口与默认行为。
+blank_issues_enabled: true

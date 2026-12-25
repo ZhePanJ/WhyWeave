@@ -1,0 +1,74 @@
+# 创建时间：2026-12-25
+# 创建者：pj
+# 作用：收集可复现的 WhyWeave 缺陷报告，并提醒不要提交敏感数据。
+name: Bug report
+description: Report a reproducible problem in WhyWeave
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Please remove prompts, source code, credentials, tokens, and personal data from logs and screenshots before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: WhyWeave version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install WhyWeave?
+      options:
+        - GitHub Releases package
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reproducible sequence.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots (optional)
+      description: Remove credentials, tokens, private source code, and personal data first.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have removed credentials, tokens, private source code, prompts, replies, and personal data from this report.
+          required: true

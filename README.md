@@ -8,7 +8,7 @@ WhyWeave brings local code repositories, AI coding sessions, and change intent t
 
 It is not a replacement for AI coding tools such as Codex, Claude Code, or Qoder, nor is it a code review tool: WhyWeave does not generate code, modify code, or grade code reviews—it is responsible for **reading, connecting, and explaining**.
 
-[Quick Start (Chinese)](docs/quick-start.md) · [Hook Extension Guide](docs/hook-extension-guide.md) · [Chinese README](README.zh-CN.md)
+[Download and Install](#download-and-install) · [Quick Start](docs/quick-start.md) · [Hook Extension Guide](docs/hook-extension-guide.md) · [Chinese README](README.zh-CN.md)
 
 ## Screenshots
 
@@ -29,6 +29,28 @@ It is not a replacement for AI coding tools such as Codex, Claude Code, or Qoder
 *Workspace Search: search paths and contents across the project space and open results in the reader.*
 
 Screenshots use a synthetic demo repository and a synthetic Hook session.
+
+## Download and Install
+
+Prebuilt packages are published on the [GitHub Releases](../../releases) page.
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| macOS (Apple Silicon) | DMG / ZIP (`arm64`) | Recommended for Apple Silicon Macs |
+| macOS (Intel) | DMG / ZIP (`x64`) | For Intel Macs |
+| Windows (x64) | NSIS installer | Built separately on Windows and published to Releases |
+| Linux (x64) | AppImage | Experimental; built by the Linux AppImage GitHub Actions workflow and not yet verified on a physical Linux desktop |
+
+**Unsigned builds:** The current release is not code-signed or notarized.
+
+- **macOS**: Gatekeeper may block the first launch. Open **Finder → Applications**, right-click **WhyWeave**, choose **Open**, and confirm. If macOS still blocks it, remove the quarantine attribute:
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/WhyWeave.app
+  ```
+- **Windows**: Microsoft Defender SmartScreen may show "Windows protected your PC"; choose **More info → Run anyway**.
+- **Linux**: The AppImage is experimental and has not yet been verified on a physical Linux desktop. It may require FUSE (`libfuse2` on Ubuntu 24.04+) or can be run with `--appimage-extract-and-run`.
+
+See [GitHub Releases](../../releases) for current downloads and release notes. To run from source instead, see [Quick Start](docs/quick-start.md).
 
 ## What WhyWeave Is
 
@@ -99,14 +121,14 @@ Hook installation and configuration: [Codex Hook Guide (Chinese)](docs/install-c
 
 ## Quick Start
 
-Two steps to start from source:
+Download a package from [GitHub Releases](../../releases), or run from source in two steps:
 
 ```sh
 npm install
 npm start
 ```
 
-After startup, create a project space and select repositories to start read-only reading. For complete steps (including Hook installation, launching AI coding CLIs in the integrated terminal, model configuration, and troubleshooting), see [Quick Start (Chinese)](docs/quick-start.md).
+After startup, create a project space and select repositories to start read-only reading. For complete steps (including Hook installation, launching AI coding CLIs in the integrated terminal, model configuration, and troubleshooting), see [Quick Start](docs/quick-start.md).
 
 ## Development and Verification
 
@@ -119,7 +141,13 @@ npm test                   # node:test automated tests
 npm run grammars:prepare   # Generate/validate tree-sitter grammar resources
 npm run package:dir        # Build unpacked app directory (with Hook sidecar)
 npm run package            # Build distributable artifact for the current platform
+npm run package:mac:arm64  # Build macOS Apple Silicon package
+npm run package:mac:x64    # Build macOS Intel package
+npm run package:win        # Build Windows x64 NSIS installer (on Windows)
+npm run package:linux      # Build Linux x64 AppImage (on Linux)
 ```
+
+macOS packages are configured as unsigned and not notarized (`identity: null` and `notarize: false`). Windows and Linux packages are also unsigned in the current release process; see [Download and Install](#download-and-install) for the expected OS warnings and [Release Guide](docs/release.md) for the release checklist.
 
 The Hook writer is maintained separately under `hook/`:
 
@@ -159,6 +187,8 @@ The following capabilities are **not implemented in the current version**; they 
 - Do not commit credentials, tokens, or machine-specific secrets to repositories.
 
 ## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, coding conventions, and pull request guidelines. Report security issues privately according to [SECURITY.md](SECURITY.md).
 
 - Run `npm test` before committing; changes involving Hooks should at least run `npm run hook:build` and complete manual verification according to the extension guide.
 - Use short imperative commit messages.

@@ -1,108 +1,112 @@
 # WhyWeave Quick Start
 
-这份文档带你从源码启动 WhyWeave，并完成第一次代码阅读、Hook 接入和内嵌终端使用。WhyWeave 当前是本地只读的代码理解工具，不负责生成或修改代码。
+简体中文：[quick-start.zh-CN.md](quick-start.zh-CN.md)
 
-## 1. 准备环境
+This guide walks you through starting WhyWeave from source, completing your first code reading session, connecting AI coding tools through Hooks, and using the integrated terminal. WhyWeave is a local, read-only code understanding tool; it does not generate or modify code.
 
-- Node.js 与 npm
-- Git（Hook 采集仓库快照时需要）
-- Windows、macOS 或 Linux 桌面环境
+Prebuilt packages are available from [GitHub Releases](../README.md#download-and-install). This guide covers running from source.
 
-在仓库根目录安装依赖：
+## 1. Prepare the Environment
+
+- Node.js and npm
+- Git (required by Hooks to capture repository snapshots)
+- Windows, macOS, or Linux desktop environment
+
+Install dependencies in the repository root:
 
 ```sh
 npm install
 ```
 
-## 2. 启动应用
+## 2. Start the App
 
 ```sh
 npm start
 ```
 
-`npm start` 会先构建 `intent`、`search`、`appearance` 工作区和 tree-sitter 语法资源，然后启动 Electron。尚未打开过项目空间时，启动后会停留在欢迎页。
+`npm start` first builds the `intent`, `search`, and `appearance` workspaces and Tree-sitter grammar resources, then starts Electron. If you have not opened a project space yet, the app opens on the welcome page.
 
-## 3. 创建项目空间
+## 3. Create a Project Space
 
-1. 在欢迎页点击 **新建项目空间**。
-2. 输入空间名称，选择一个或多个本地 Git 仓库。
-3. 保存后进入项目空间工作台。
+1. Click **New Project Space** on the welcome page.
+2. Enter a space name and select one or more local Git repositories.
+3. Save to open the project space workspace.
 
-项目空间与仓库的关联信息保存在本机。进入空间后，文件树和代码阅读器立即可用；静态代码索引会在后台建立，不阻塞阅读。
+Project space and repository associations are stored locally. After entering a space, the file tree and code reader are immediately available; the static code index is built in the background without blocking reading.
 
-## 4. 阅读代码
+## 4. Read Code
 
-左侧导航当前包含 **代码阅读**、**搜索工作区**、**变更理解**、**项目变更**、**项目资料**，以及底部的 **终端** 按钮：
+The left navigation currently includes **Code Reading**, **Search workspace**, **Change Understanding**, **Project Changes**, **Project Materials**, and the **Terminal** button at the bottom:
 
-- **代码阅读**：打开文件、切换标签页、向右分屏、查看 Markdown 预览。
-- **代码索引 / 符号引用**：阅读器右侧的代码索引面板显示当前文件的声明与引用信息。点击声明行末尾的引用数，或右键选择 **查找引用**，查看按已解析引用、可能候选、未解析引用、不支持引用分组的引用列表，并跳转到引用位置。
-- **搜索工作区**：按文件路径和文件内容搜索当前项目空间，结果会在阅读器中打开。默认快捷键为 `Mod+Shift+F`（macOS 显示为 `⌘⇧F`，Windows/Linux 显示为 `Ctrl+Shift+F`），可在设置中修改。
-- **变更理解**：查看 Hook 捕获的编码记录、作者说明和两类推断——记录详情中的“代码意图推断”，以及“推断”页签中的分支意图推断。
-- **项目变更**：按仓库选择目标本地分支，逐文件对比当前分支与目标本地分支的已提交内容；左右分栏展示，左侧为当前分支文件，右侧为目标分支文件。
-- **项目资料**：添加本地 Markdown 需求或方案，作为分支意图推断的文档证据。
-- **终端**：打开内嵌终端，详见第 6 节。
+- **Code Reading**: Open files, switch tabs, split view to the right, and view Markdown previews.
+- **Code Index / Symbol References**: The code index panel on the right shows declarations and reference information for the current file. Click the reference count at the end of a declaration line, or right-click and choose **Find References**, to view references grouped into resolved references, possible candidates, unresolved references, and unsupported references, and jump to reference locations.
+- **Search workspace**: Search file paths and content across the current project space; results open in the reader. The default shortcut is `Mod+Shift+F` (`⌘⇧F` on macOS, `Ctrl+Shift+F` on Windows/Linux) and can be changed in settings.
+- **Change Understanding**: View coding records captured by Hooks, author notes, and two types of inference: "Code Intent Inference" in record details and "Branch Intent Inference" in the **Inference** tab.
+- **Project Changes**: Select a target local branch per repository and compare committed content file by file between the current branch and the target local branch; the current branch file appears on the left and the target branch file on the right.
+- **Project Materials**: Add local Markdown requirements or designs as documentary evidence for branch intent inference.
+- **Terminal**: Open the integrated terminal; see section 6.
 
-阅读器是只读的，不会修改你的工作区。
+The reader is read-only and does not modify your workspace.
 
-## 5. 连接 AI 编码工具（可选）
+## 5. Connect AI Coding Tools (Optional)
 
-WhyWeave 通过 Hook 捕获 Qoder、Codex 的会话与改动上下文，用来生成“变更理解”记录。
+WhyWeave uses Hooks to capture session and change context from Qoder and Codex for "Change Understanding" records.
 
-1. 在 WhyWeave 中打开 **设置 → Hook 配置**。
-2. 应用会检测本机安装的 Qoder / Codex；勾选要接入的工具。
-3. 点击 **安装所选 Hook**。
-4. （可选）在 **项目指令初始化** 区域点击 **初始化指令**，预览并确认写入 `AGENTS.md`；如果仓库已有 `CLAUDE.md`，会补充 `@AGENTS.md` 导入。也可以点击 **复制指令模板** 手动添加。未初始化不影响基础 Hook 捕获，但 AI 不会自动输出结构化作者说明。
-5. 在对应 AI 编码工具中打开你的仓库，并按客户端提示信任该项目的 Hook 配置。
-6. 在 Qoder 或 Codex 中完成一轮会话，包含至少一次用户输入和最终回复。
-7. 回到 WhyWeave 的项目空间，打开 **变更理解**，查看捕获到的记录、AI 作者说明和改动时快照 diff。
+1. Open **Settings → Hook Settings** in WhyWeave.
+2. The app detects locally installed Qoder / Codex; select the tools to connect.
+3. Click **Install Selected Hooks**.
+4. (Optional) In **Project Instruction Setup**, click **Initialize Instruction** to preview and confirm writing to `AGENTS.md`; if the repository already has `CLAUDE.md`, an `@AGENTS.md` import is added. You can also click **Copy Instruction Template** to add it manually. Basic Hook capture does not require this setup, but the AI will not automatically output structured author notes without it.
+5. Open your repository in the corresponding AI coding tool and trust the project Hook configuration as prompted.
+6. Complete a session in Qoder or Codex with at least one user input and a final reply.
+7. Return to the project space in WhyWeave and open **Change Understanding** to view the captured record, AI author note, and change-time snapshot diff.
 
-Hook 的 stdout 协议、手动验证、配置位置和卸载步骤见：
+For the Hook stdout protocol, manual verification, configuration locations, and uninstall steps, see:
 
-- [Codex Hook 安装指南](install-codex-hook.md)
-- [Qoder Hook 安装指南](install-qoder-hook.md)
+- [Codex Hook Installation Guide (Chinese)](install-codex-hook.md)
+- [Qoder Hook Installation Guide (Chinese)](install-qoder-hook.md)
 
-注意：
+Notes:
 
-- Hook 采集写入本机用户数据目录，不上传代码或对话。
-- 快照是事件发生时的 Git 工作区相对 HEAD 状态，不是当前最新代码。
-- 如果 AI 的最后回复包含 `### WhyWeave 作者说明`，WhyWeave 会解析为结构化作者说明；你可以在记录中确认它。
+- Hook capture data is written to the local user data directory; code and conversations are not uploaded.
+- A snapshot is the state of the Git worktree relative to HEAD when the event occurred, not the latest code.
+- If the AI's final reply contains `### WhyWeave 作者说明`, WhyWeave parses it as a structured author note that you can confirm in the record.
 
-## 6. 在内嵌终端启动 AI coding 命令行
+## 6. Launch AI Coding CLIs in the Integrated Terminal
 
-WhyWeave 当前通过内嵌终端支持 AI coding 命令行工具：
+WhyWeave currently supports AI coding CLI tools through the integrated terminal:
 
-1. 在项目空间左侧导航底部点击 **终端** 按钮。
-2. 点击终端面板右上角的 **新增终端+**，在菜单中选择 **管理快捷命令…**。
-3. 点击 **新建快捷命令**，例如填名称 `Qoder`、脚本 `qoder`，或名称 `Codex`、脚本 `codex`。
-4. 选择快捷命令作用域：**全局** 或 **当前项目空间**，然后保存。
-5. 再次打开 **新增终端+** 菜单，点击刚保存的快捷命令即可启动。脚本会在项目空间第一个仓库根目录执行：macOS / Linux 使用默认 Shell，Windows 使用 PowerShell。
+1. Click the **Terminal** button at the bottom of the left navigation in the project space.
+2. Click **New Terminal+** in the top-right corner of the terminal panel and choose **Manage Quick Commands…** from the menu.
+3. Click **New Quick Command**, for example name `Qoder` with script `qoder`, or name `Codex` with script `codex`.
+4. Choose the quick command scope: **Global** or **Current Project Space**, then save.
+5. Open the **New Terminal+** menu again and click the saved quick command to launch it. The script runs at the first repository root of the project space: macOS / Linux use the default shell, and Windows uses PowerShell.
 
-快捷命令只负责启动外部命令行工具；这些工具产生的代码修改由其自身完成，与 WhyWeave 的只读阅读器无关。
+Quick commands only launch external CLI tools; code changes produced by those tools are handled by the tools themselves and are unrelated to WhyWeave's read-only reader.
 
-## 7. 配置 AI 模型（可选）
+## 7. Configure AI Models (Optional)
 
-变更理解中有两类代码意图推断，均使用 **设置 → AI 模型配置** 中配置的 OpenAI 兼容 Chat Completions 接口：
+Change Understanding offers two types of code intent inference, both using the OpenAI-compatible Chat Completions endpoint configured in **Settings → AI Model Settings**:
 
-- **记录详情中的“代码意图推断”**：在捕获记录详情中手动触发；基于该记录（以及可选的关联变更）的用户输入、最后回复和改动时快照 diff 生成。记录已包含作者自述时仍可在确认后手动选择生成。
-- **分支意图推断**：位于 **变更理解 → 推断** 页签；基于当前分支相对基线（自动推断或手动指定）的 merge-base diff，结合选中的项目资料、Hook 捕获的用户输入和作者说明、注释与提交等证据生成。
+- **Code Intent Inference in record details**: Triggered manually in a captured record's details; generated from that record's user input, final reply, and change-time snapshot diff (and optionally linked changes). When a record already includes an author note, you can still manually choose to generate inference after confirmation.
+- **Branch Intent Inference**: Located in the **Change Understanding → Inference** tab; generated from the merge-base diff of the current branch against a baseline (inferred automatically or specified manually), combined with selected project materials, Hook-captured user input and author notes, comments, commits, and other evidence.
 
-1. 打开 **设置 → AI 模型配置**。
-2. 点击 **新增配置**，填写 API 地址、模型 ID、API Key（密钥只保存在本机）。
-3. 可使用 **测试连通性** 检查配置，然后保存。
-4. 在具体记录详情或分支推断面板中主动点击生成并确认后，才会调用模型。
+1. Open **Settings → AI Model Settings**.
+2. Click **Add Profile** and fill in the API address, model ID, and API Key (the key is stored locally only).
+3. Use **Test Connection** to check the profile, then save.
+4. The model is called only after you explicitly click generate and confirm in a record's details or the branch inference panel.
 
-也可以通过环境变量覆盖对应配置：`WHYWEAVE_INFERENCE_API_KEY`、`WHYWEAVE_INFERENCE_BASE_URL`、`WHYWEAVE_INFERENCE_MODEL`。不配置模型不影响只读阅读、代码索引和 Hook 记录查看。
+You can also override the configured values with environment variables: `WHYWEAVE_INFERENCE_API_KEY`, `WHYWEAVE_INFERENCE_BASE_URL`, `WHYWEAVE_INFERENCE_MODEL`. Without a configured model, read-only reading, code indexing, and Hook record viewing remain available.
 
-## 8. 本机数据与排查
+## 8. Local Data and Troubleshooting
 
-- 项目空间、索引、Hook 采集、快照、确认记录和项目资料都保存在本机应用用户数据目录。
-- 没有捕获到 Hook 记录时，依次确认：客户端已安装并信任项目 Hook、`cwd` 是 Git 仓库、系统已安装 Git、用户数据目录可写。
-- 没有引用计数时，确认仓库包含受支持的 JavaScript、Java 或 Python 文件，并在代码索引面板查看是否仍在建立或已被截断。
-- 终端找不到 `qoder` 或 `codex` 时，确认对应 CLI 已安装并在系统 `PATH` 中，或在快捷命令脚本中使用绝对路径。
-- 模型请求失败时，先在 **AI 模型配置** 中测试连通性；推理较慢的模型可适当调大超时时间。
+- Project spaces, indexes, Hook captures, snapshots, confirmation records, and project materials are stored in the local app user data directory.
+- If no Hook records are captured, confirm in order: the client is installed and trusts the project Hook, `cwd` is a Git repository, Git is installed on the system, and the user data directory is writable.
+- If reference counts are missing, confirm the repository contains supported JavaScript, Java, or Python files and check the code index panel to see whether indexing is still running or was truncated.
+- If the terminal cannot find `qoder` or `codex`, confirm the CLI is installed and on the system `PATH`, or use an absolute path in the quick command script.
+- If a model request fails, first test the connection in **AI Model Settings**; for slower models, increase the timeout as needed.
 
-## 下一步
+## Next Steps
 
-- 了解产品定位、能力边界和后续方向：[README](../README.zh-CN.md)
-- 为新 AI 编程工具接入 Hook：[Hook 扩展实现手册](hook-extension-guide.zh-CN.md)
-- 了解代码索引设计：[Tree-sitter 代码索引设计](tree-sitter-code-index-design.md)
+- Learn about the product positioning, capability boundaries, and future direction: [README](../README.md) · [Chinese README](../README.zh-CN.md)
+- Add Hook support for a new AI coding tool: [Hook Extension Guide](hook-extension-guide.md) · [Chinese version](hook-extension-guide.zh-CN.md)
+- Learn about the code index design: [Tree-sitter Code Index Design (Chinese)](tree-sitter-code-index-design.md)

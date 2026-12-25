@@ -1,0 +1,55 @@
+# 创建时间：2026-12-25
+# 创建者：pj
+# 作用：在 Linux、macOS 和 Windows 上运行自动化测试，并编译检查 Hook writer。
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+  hook:
+    name: Hook build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: hook/package-lock.json
+
+      - name: Install Hook dependencies
+        run: npm ci --prefix hook
+
+      - name: Build Hook
+        run: npm run hook:build

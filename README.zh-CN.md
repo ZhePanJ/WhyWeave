@@ -8,7 +8,7 @@ WhyWeave 把本地代码仓库、AI 编码会话和改动意图放在同一个�
 
 它不是 Codex、Claude Code、Qoder 这类 AI 编程工具的替代品，也不是代码审核工具：WhyWeave 不负责生成代码、修改代码或给代码评审打分，而是负责**阅读、关联和解释**。
 
-[Quick Start](docs/quick-start.md) · [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md) · [English Hook guide](docs/hook-extension-guide.md)
+[下载安装](#下载安装) · [Quick Start](docs/quick-start.zh-CN.md) · [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md) · [English Hook guide](docs/hook-extension-guide.md)
 
 ## 界面截图
 
@@ -29,6 +29,28 @@ WhyWeave 把本地代码仓库、AI 编码会话和改动意图放在同一个�
 *搜索工作区：在项目空间中搜索文件路径和内容，并在阅读器中打开结果。*
 
 截图使用合成的演示仓库与合成 Hook 会话。
+
+## 下载安装
+
+预构建安装包发布在 [GitHub Releases](../../releases) 页面。
+
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| macOS（Apple Silicon） | DMG / ZIP（`arm64`） | 适用于 Apple Silicon 芯片 Mac |
+| macOS（Intel） | DMG / ZIP（`x64`） | 适用于 Intel 芯片 Mac |
+| Windows（x64） | NSIS 安装包 | 在 Windows 机器上单独构建并发布到 Releases |
+| Linux（x64） | AppImage | 实验性支持；由 Linux AppImage GitHub Actions 工作流构建，尚未在实体 Linux 桌面验证 |
+
+**未签名构建说明**：当前版本未进行代码签名，也未做公证。
+
+- **macOS**：首次启动可能被 Gatekeeper 拦截。请在“访达 → 应用程序”中右键点击 WhyWeave，选择“打开”并确认；如果仍被拦截，可移除隔离属性：
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/WhyWeave.app
+  ```
+- **Windows**：Microsoft Defender SmartScreen 可能提示“Windows 已保护你的电脑”，点击“更多信息 → 仍要运行”。
+- **Linux**：AppImage 为实验性支持，尚未在实体 Linux 桌面验证；可能需要 FUSE（Ubuntu 24.04+ 安装 `libfuse2`），或使用 `--appimage-extract-and-run` 运行。
+
+更多下载与版本说明见 [GitHub Releases](../../releases)。如果希望从源码运行，请参阅 [Quick Start](docs/quick-start.zh-CN.md)。
 
 ## WhyWeave 是什么
 
@@ -99,14 +121,14 @@ Hook 安装与配置见 [Codex Hook 指南](docs/install-codex-hook.md)、[Qoder
 
 ## 快速开始
 
-从源码启动只需两步：
+从 [GitHub Releases](../../releases) 下载安装包，或从源码启动：
 
 ```sh
 npm install
 npm start
 ```
 
-启动后创建项目空间、选择仓库，即可开始只读阅读。完整操作步骤（包含 Hook 安装、内嵌终端启动 AI coding 命令行、模型配置与常见问题）见 [Quick Start](docs/quick-start.md)。
+启动后创建项目空间、选择仓库，即可开始只读阅读。完整操作步骤（包含 Hook 安装、内嵌终端启动 AI coding 命令行、模型配置与常见问题）见 [Quick Start](docs/quick-start.zh-CN.md)。
 
 ## 开发与验证
 
@@ -119,7 +141,13 @@ npm test                   # node:test 自动化测试
 npm run grammars:prepare   # 生成/校验 tree-sitter 语法资源
 npm run package:dir        # 构建未打包应用目录（含 Hook sidecar）
 npm run package            # 构建当前平台可分发产物
+npm run package:mac:arm64  # 构建 macOS Apple Silicon 安装包
+npm run package:mac:x64    # 构建 macOS Intel 安装包
+npm run package:win        # 在 Windows 上构建 Windows x64 NSIS 安装包
+npm run package:linux      # 在 Linux 上构建 Linux x64 AppImage
 ```
+
+macOS 安装包配置为不签名、不公证（`identity: null`、`notarize: false`）。当前发布流程中的 Windows 和 Linux 安装包也未签名；各平台安全提示见 [下载安装](#下载安装)，完整发布流程见 [发布指南](docs/release.zh-CN.md)。
 
 Hook writer 独立维护在 `hook/`：
 
@@ -159,6 +187,8 @@ Hook 运行时需要系统中有 Git 来采集仓库状态；打包后会作为�
 - 不得在仓库中提交凭据、token 或本机相关的密钥。
 
 ## 贡献
+
+开发环境、测试、编码约定与 PR 规范见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 - 提交前运行 `npm test`；涉及 Hook 的改动至少运行 `npm run hook:build`，并按扩展手册完成手动验证。
 - 提交信息使用简短祈使句。
