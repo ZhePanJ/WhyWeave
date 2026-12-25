@@ -2,6 +2,7 @@
   "name": "whyweave",
   "productName": "WhyWeave",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "description": "WhyWeave code change understanding desktop app",
   "main": "main.js",
