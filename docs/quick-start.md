@@ -103,6 +103,6 @@ WhyWeave 当前通过内嵌终端支持 AI coding 命令行工具：
 
 ## 下一步
 
-- 了解产品定位、能力边界和后续方向：[README](../README.md)
+- 了解产品定位、能力边界和后续方向：[README](../README.zh-CN.md)
 - 为新 AI 编程工具接入 Hook：[Hook 扩展实现手册](hook-extension-guide.zh-CN.md)
 - 了解代码索引设计：[Tree-sitter 代码索引设计](tree-sitter-code-index-design.md)

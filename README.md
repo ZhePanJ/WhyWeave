@@ -1,107 +1,107 @@
 # WhyWeave
 
-[简体中文](README.md) · [English](README.en.md)
+**English** · [简体中文](README.zh-CN.md)
 
-**本地、只读的代码理解工作台。**
+**A local, read-only code understanding workbench.**
 
-WhyWeave 把本地代码仓库、AI 编码会话和改动意图放在同一个项目空间里，帮助开发者理解代码“为什么这样写”，以及一次改动基于什么上下文发生。
+WhyWeave brings local code repositories, AI coding sessions, and change intent together in one project space, helping developers understand why code is written the way it is and what context a change was made in.
 
-它不是 Codex、Claude Code、Qoder 这类 AI 编程工具的替代品，也不是代码审核工具：WhyWeave 不负责生成代码、修改代码或给代码评审打分，而是负责**阅读、关联和解释**。
+It is not a replacement for AI coding tools such as Codex, Claude Code, or Qoder, nor is it a code review tool: WhyWeave does not generate code, modify code, or grade code reviews—it is responsible for **reading, connecting, and explaining**.
 
-[Quick Start](docs/quick-start.md) · [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md) · [English Hook guide](docs/hook-extension-guide.md)
+[Quick Start (Chinese)](docs/quick-start.md) · [Hook Extension Guide](docs/hook-extension-guide.md) · [Chinese README](README.zh-CN.md)
 
-## WhyWeave 是什么
+## What WhyWeave Is
 
-- **代码阅读器**：以只读方式浏览本地仓库，支持多标签、分屏、Markdown 预览、工作区内容搜索。
-- **静态代码索引**：为 JavaScript、Java、Python 建立声明与引用关系，展示引用计数并支持声明与引用之间跳转。
-- **AI 改动意图捕获**：通过 Hook 记录 Qoder、Codex 会话中的用户输入、最后回复和改动时工作区快照，解析并展示可确认的作者说明。
-- **变更理解**：把 AI 自述、改动时 diff、项目资料和可选的第三方模型推断放在一起，帮助理解一次改动的来龙去脉。
-- **多仓库项目空间**：把同一产品的多个本地仓库组织在一个空间里浏览、搜索和切换。
-- **内嵌终端**：在项目仓库根目录打开终端，用快捷命令启动 AI 编码命令行工具。
-- **本地优先**：项目空间、索引、Hook 采集数据、快照和确认记录默认保存在本机；只有你主动配置并触发模型调用时，相关材料才会发送到你配置的 OpenAI 兼容接口。
+- **Code Reader**: Browses local repositories read-only with multi-tab, split view, Markdown preview, and workspace content search.
+- **Static Code Index**: Builds declaration and reference relationships for JavaScript, Java, and Python, shows reference counts, and supports jumping between declarations and references.
+- **AI Change Intent Capture**: Uses Hooks to record user input, the final reply, and worktree snapshots at change time from Qoder and Codex sessions, then parses and displays author notes that can be confirmed.
+- **Change Understanding**: Combines AI self-reports, change-time diffs, project materials, and optional third-party model inference to help understand how a change came about.
+- **Multi-repository Project Spaces**: Organizes multiple local repositories of the same product in one space to browse, search, and switch between them.
+- **Integrated Terminal**: Opens a terminal at the project repository root and uses quick commands to launch AI coding CLI tools.
+- **Local-first**: Project spaces, indexes, Hook capture data, snapshots, and confirmation records are stored locally by default; related materials are sent to your configured OpenAI-compatible endpoint only when you configure and trigger model calls.
 
-## 不是什么
+## What It Is Not
 
-| 工具类型 | 主要目标 | WhyWeave 的区别 |
+| Tool Type | Main Goal | How WhyWeave Differs |
 | --- | --- | --- |
-| AI 编程工具（Codex、Claude Code、Qoder 等） | 在会话中生成、修改和执行代码 | WhyWeave 不生成也不修改代码；它帮助人理解已有代码和改动上下文 |
-| 代码审核 / PR Review 工具 | 判断缺陷、风格问题和是否可合并 | WhyWeave 不做通过/拒绝结论；它整理意图、证据和代码上下文 |
-| 代码搜索索引 | 找到文件或符号位置 | WhyWeave 把找到的代码与改动原因、会话上下文和项目资料关联起来 |
+| AI coding tools (Codex, Claude Code, Qoder, etc.) | Generate, modify, and execute code within a session | WhyWeave does not generate or modify code; it helps people understand existing code and change context |
+| Code review / PR review tools | Decide on defects, style issues, and merge readiness | WhyWeave does not make pass/reject decisions; it organizes intent, evidence, and code context |
+| Code search indexes | Find file or symbol locations | WhyWeave connects found code with change reasons, session context, and project materials |
 
-## 为什么是只读的
+## Why Read-only
 
-WhyWeave 的定位是**代码理解工具**，不是编程工具。只读设计不是能力缺失，而是边界：
+WhyWeave is positioned as a **code understanding tool**, not a coding tool. The read-only design is a boundary, not a missing capability:
 
-- **避免误改**：阅读、定位、查看引用和历史快照不会意外修改工作区，开发者可以放心把它当作理解代码的入口。
-- **不改写证据**：变更理解依赖改动发生时捕获的 Git 快照和会话记录。如果阅读器本身也能编辑，理解对象和证据容易混在一起。
-- **把“改代码”留给专业工具**：需要修改代码时，可以在 WhyWeave 的内嵌终端里启动 Qoder、Codex 等命令行工具；WhyWeave 负责理解，AI 编码工具负责执行。
+- **Avoid accidental changes**: Reading, navigating, viewing references, and inspecting historical snapshots never accidentally modify the workspace, so developers can treat it as a safe entry point for understanding code.
+- **Preserve evidence**: Change Understanding depends on Git snapshots and session records captured when the change happened. If the reader could edit, the object of understanding and the evidence would easily blur together.
+- **Leave code changes to specialized tools**: When code needs to change, launch CLI tools such as Qoder or Codex in WhyWeave's integrated terminal; WhyWeave handles understanding, while AI coding tools handle execution.
 
-## 当前如何支持 AI coding
+## How AI Coding Is Currently Supported
 
-目前 WhyWeave 对 AI coding 的支持方式是**内嵌终端 + 终端快捷命令**：在项目空间中打开终端，配置并点击快捷命令，在仓库根目录启动 Qoder、Codex 或其他命令行工具。WhyWeave 不替代这些工具，也不拦截它们的编辑行为。
+Currently, WhyWeave supports AI coding through an **integrated terminal + terminal quick commands**: open the terminal in a project space, configure and click a quick command, and launch Qoder, Codex, or another CLI tool at the repository root. WhyWeave does not replace these tools or intercept their editing behavior.
 
-后续可能考虑集成某个 AI coding 工具的 SDK，以提供更深的会话与上下文协作；当前版本尚未实现 SDK 集成。
+In the future, SDK integration with an AI coding tool may be considered for deeper session and context collaboration; the current version does not yet implement SDK integration.
 
-## 当前能力
+## Current Capabilities
 
-### 项目空间与阅读器
+### Project Spaces and Reader
 
-- 创建项目空间时选择一个或多个本地 Git 仓库。
-- 只读代码阅读器支持文件树、标签页、向右分屏、Markdown 预览与源码切换。
-- 工作区搜索支持按文件路径和文件内容检索，并跳转到阅读器位置。
-- 支持浅色、深色、跟随系统主题，以及简体中文 / English 界面语言。
+- Select one or more local Git repositories when creating a project space.
+- The read-only code reader supports a file tree, tabs, split view to the right, Markdown preview, and switching between Markdown preview and source.
+- Workspace search supports searching file paths and file contents and jumping to positions in the reader.
+- Supports light, dark, and system themes, as well as Simplified Chinese / English UI languages.
 
-### 静态代码索引
+### Static Code Index
 
-- 本地 Tree-sitter 索引，首批支持 JavaScript、Java、Python。
-- 声明行展示已解析引用计数，可查看引用列表并跳转；引用按已解析、可能候选、未解析和不支持分组。
-- 后台建立增量索引，不阻塞项目空间创建和文件阅读；索引缓存有容量与闲置清理策略。
-- 索引数据保存在本机用户数据目录的 `code-index/v1/`，不保存完整源码，不跨仓库解析关系。
+- Local Tree-sitter index, initially supporting JavaScript, Java, and Python.
+- Declaration lines show resolved reference counts; view reference lists and jump; references are grouped into resolved, possible candidates, unresolved, and unsupported.
+- Builds an incremental index in the background without blocking project space creation or file reading; the index cache has capacity and idle cleanup policies.
+- Index data is stored in `code-index/v1/` under the local user data directory; it does not store full source code and does not resolve cross-repository relationships.
 
-详细设计与限制见 [Tree-sitter 代码索引设计](docs/tree-sitter-code-index-design.md)。
+For details and limitations, see [Tree-sitter Code Index Design (Chinese)](docs/tree-sitter-code-index-design.md).
 
-### Hook 与变更理解
+### Hooks and Change Understanding
 
-- 通过独立命令行程序 `whyweave-hook` 接入 **Qoder** 和 **Codex**。
-- 采集 `SessionStart`、`UserPromptSubmit`、`Stop` 三个标准化生命周期事件。
-- 在事件发生时捕获工作区相对 HEAD 的 Git 快照，记录变更文件、未跟踪文件和排除项。
-- 只保存白名单字段，不保存完整转录、工具调用、环境变量或凭据；快照排除 `.git`、依赖/构建目录、疑似密钥文件、二进制文件和大文件。
-- 从 AI 最后回复中解析 `### WhyWeave 作者说明`，展示作者自述、决策与代码位置，并支持开发者确认。
-- 在 **设置 → Hook 配置** 中检测项目空间仓库的 `AGENTS.md` / `CLAUDE.md`，经用户预览确认后初始化缺失的作者说明指令区块或补充 `@AGENTS.md` 导入，也支持复制模板手动添加；基础 Hook 捕获不依赖该指令。
-- 配置 OpenAI 兼容模型后，可生成两类可核验的代码意图推断：记录详情中的“代码意图推断”基于捕获的用户输入、最后回复和改动时快照 diff（支持合并关联变更）；“变更理解 → 推断”页签中的分支意图推断基于当前分支相对基线 / merge-base 的 diff、项目资料和 Hook 记录等证据。推断与作者自述始终分开标注来源。
+- Connects to **Qoder** and **Codex** via the standalone CLI program `whyweave-hook`.
+- Captures three standardized lifecycle events: `SessionStart`, `UserPromptSubmit`, and `Stop`.
+- Captures a Git snapshot of the worktree relative to HEAD when events occur, recording modified files, untracked files, and exclusions.
+- Persists only allowlisted fields—no full transcripts, tool calls, environment variables, or credentials; snapshots exclude `.git`, dependency/build directories, likely secret files, binary files, and large files.
+- Parses `### WhyWeave 作者说明` from the AI's final reply, displaying the author's statement, decisions, and code locations, with developer confirmation support.
+- In **Settings → Hook Settings**, detects `AGENTS.md` / `CLAUDE.md` in project-space repositories, previews and confirms initialization of missing author-note instruction blocks or `@AGENTS.md` imports, and also supports copying the template manually; basic Hook capture does not depend on this instruction.
+- After configuring an OpenAI-compatible model, two types of verifiable code intent inference can be generated: "Code Intent Inference" in record details is based on captured user input, the final reply, and the change-time snapshot diff (supporting merged related changes); Branch Intent Inference in the "Change Understanding → Inference" tab is based on evidence such as the diff of the current branch against a baseline / merge-base, project materials, and Hook records. Inference and author statements are always labeled with separate sources.
 
-Hook 安装与配置见 [Codex Hook 指南](docs/install-codex-hook.md)、[Qoder Hook 指南](docs/install-qoder-hook.md)，扩展新工具见 [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md)。
+Hook installation and configuration: [Codex Hook Guide (Chinese)](docs/install-codex-hook.md), [Qoder Hook Guide (Chinese)](docs/install-qoder-hook.md); for adding new tools, see [Hook Extension Guide](docs/hook-extension-guide.md).
 
-### 项目资料与项目变更
+### Project Materials and Project Changes
 
-- 项目资料支持在本机项目空间中保存 Markdown 需求或方案，作为分支意图推断的文档证据。
-- 项目变更页按仓库选择目标本地分支，逐文件对比当前分支与目标本地分支的已提交内容，左侧为当前分支文件，右侧为目标分支文件。
+- Project materials support saving local Markdown requirements or designs in a project space as documentary evidence for branch intent inference.
+- The Project Changes page selects a target local branch per repository and compares committed content file by file between the current branch and the target local branch, with the current branch file on the left and the target branch file on the right.
 
-## 快速开始
+## Quick Start
 
-从源码启动只需两步：
+Two steps to start from source:
 
 ```sh
 npm install
 npm start
 ```
 
-启动后创建项目空间、选择仓库，即可开始只读阅读。完整操作步骤（包含 Hook 安装、内嵌终端启动 AI coding 命令行、模型配置与常见问题）见 [Quick Start](docs/quick-start.md)。
+After startup, create a project space and select repositories to start read-only reading. For complete steps (including Hook installation, launching AI coding CLIs in the integrated terminal, model configuration, and troubleshooting), see [Quick Start (Chinese)](docs/quick-start.md).
 
-## 开发与验证
+## Development and Verification
 
-环境要求：Node.js、npm、Git；构建 Hook 可执行文件另需在 `hook/` 下安装依赖。
+Requirements: Node.js, npm, Git; building the Hook executable additionally requires installing dependencies under `hook/`.
 
 ```sh
-npm install                # 安装根依赖
-npm start                  # 构建工作区并启动 Electron
-npm test                   # node:test 自动化测试
-npm run grammars:prepare   # 生成/校验 tree-sitter 语法资源
-npm run package:dir        # 构建未打包应用目录（含 Hook sidecar）
-npm run package            # 构建当前平台可分发产物
+npm install                # Install root dependencies
+npm start                  # Build workspaces and start Electron
+npm test                   # node:test automated tests
+npm run grammars:prepare   # Generate/validate tree-sitter grammar resources
+npm run package:dir        # Build unpacked app directory (with Hook sidecar)
+npm run package            # Build distributable artifact for the current platform
 ```
 
-Hook writer 独立维护在 `hook/`：
+The Hook writer is maintained separately under `hook/`:
 
 ```sh
 npm install --prefix hook
@@ -109,38 +109,38 @@ npm run hook:build
 npm run hook:package
 ```
 
-Hook 运行时需要系统中有 Git 来采集仓库状态；打包后会作为独立可执行文件放在 `resources/whyweave-hook/`。详见 [hook/README.zh-CN.md](hook/README.zh-CN.md)。
+At runtime, the Hook requires Git on the system to capture repository state; after packaging, it is placed as a standalone executable under `resources/whyweave-hook/`. See [hook/README.zh-CN.md](hook/README.zh-CN.md) or [hook/README.md](hook/README.md).
 
-## 当前尚未完成、后续可能做的能力
+## Not Yet Implemented / Possible Future Capabilities
 
-以下能力**当前版本尚未实现**，属于可能演进方向，不代表已承诺的交付时间：
+The following capabilities are **not implemented in the current version**; they represent possible directions and do not imply committed delivery dates:
 
-- **代码地图**：以更结构化的视图展示模块、依赖和理解路径。
-- **变更影响分析**：基于代码关系分析一次改动可能影响哪些调用方和功能。
-- **AI 改动意图时间线与审阅**：在现有捕获记录基础上提供跨会话的时间线和审阅流程。
-- **任务导向的代码阅读路径**：围绕具体任务或问题组织阅读顺序，而不是只给搜索结果。
-- **给 AI 工具的上下文包**：把代码、改动意图和项目资料整理成可交给外部 AI 工具的上下文。
-- **文档 / 设计约束与代码漂移检查**：对照需求、设计文档和实现，提示已经偏离约束的代码。
-- **AI coding SDK 集成**：当前通过内嵌终端运行 AI coding 命令行，未来可能考虑集成某个工具 SDK。
+- **Code Map**: Display modules, dependencies, and understanding paths in a more structured view.
+- **Change Impact Analysis**: Analyze which callers and features a change may affect based on code relationships.
+- **AI Change Intent Timeline and Review**: Provide cross-session timelines and review workflows on top of existing captured records.
+- **Task-oriented Code Reading Paths**: Organize reading order around a specific task or question instead of only showing search results.
+- **Context Packages for AI Tools**: Assemble code, change intent, and project materials into context that can be handed to external AI tools.
+- **Documentation / Design Constraint and Code Drift Checks**: Compare requirements, design docs, and implementation to flag code that has drifted from constraints.
+- **AI Coding SDK Integration**: Currently runs AI coding CLIs through the integrated terminal; SDK integration with a tool may be considered in the future.
 
-## 已知限制
+## Known Limitations
 
-- 静态代码索引首批只覆盖 JavaScript、Java、Python；不推断反射、依赖注入或运行时动态分发；跨仓库 import / 调用不解析。
-- Hook 当前只支持 Qoder 和 Codex。其他工具是否容易扩展取决于其是否提供命令 Hook、JSON stdin、可配置生命周期事件和稳定的会话标识，详见扩展手册中的接入评估。
-- 变更 diff 来自改动发生时捕获的快照，不代表当前最新工作区。
-- 代码意图推断需要用户自行配置 OpenAI 兼容模型，且推断是 AI 生成的解释，不能替代开发者确认。
-- 项目没有要求登录或云端账户；不配置模型时，WhyWeave 仍可作为本地阅读器、索引器和 Hook 记录查看器使用。
+- Static code indexing initially covers only JavaScript, Java, and Python; it does not infer reflection, dependency injection, or runtime dynamic dispatch; cross-repository imports/calls are not resolved.
+- Hooks currently support only Qoder and Codex. How easily other tools can be extended depends on whether they provide command Hooks, JSON stdin, configurable lifecycle events, and stable session identifiers; see the integration assessment in the extension guide.
+- Change diffs come from snapshots captured at change time and do not represent the latest workspace.
+- Code intent inference requires the user to configure an OpenAI-compatible model, and inference is AI-generated explanation that cannot replace developer confirmation.
+- The project requires no login or cloud account; without a model configured, WhyWeave can still be used as a local reader, indexer, and Hook record viewer.
 
-## 隐私说明
+## Privacy
 
-- 项目空间配置、代码索引、Hook 采集记录、快照、作者说明确认记录和项目资料保存在本机。
-- Hook 只持久化事件白名单字段；诊断记录不包含 prompt、回复或源码。
-- 若配置了外部模型并主动触发生成或推断，对应请求会发送到该模型接口；请按所在组织的安全要求选择模型服务。
-- 不得在仓库中提交凭据、token 或本机相关的密钥。
+- Project space configuration, code indexes, Hook capture records, snapshots, author note confirmation records, and project materials are stored locally.
+- Hooks persist only allowlisted event fields; diagnostic records do not contain prompts, replies, or source code.
+- If an external model is configured and generation or inference is triggered explicitly, the corresponding requests are sent to that model endpoint; choose model services according to your organization's security requirements.
+- Do not commit credentials, tokens, or machine-specific secrets to repositories.
 
-## 贡献
+## Contributing
 
-- 提交前运行 `npm test`；涉及 Hook 的改动至少运行 `npm run hook:build`，并按扩展手册完成手动验证。
-- 提交信息使用简短祈使句。
-- 新增 AI 编程工具 Hook 支持前，请先阅读 [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md)，保持适配器层与存储/快照层边界。
-- 提交前运行 `git status --short`，确认未包含构建产物、采集数据、凭据或本机配置。
+- Run `npm test` before committing; changes involving Hooks should at least run `npm run hook:build` and complete manual verification according to the extension guide.
+- Use short imperative commit messages.
+- Before adding support for a new AI coding tool Hook, read the [Hook Extension Guide](docs/hook-extension-guide.md) and keep the adapter layer separate from the storage/snapshot layer.
+- Run `git status --short` before committing to confirm no build artifacts, capture data, credentials, or local configuration are included.
