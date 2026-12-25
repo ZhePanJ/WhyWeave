@@ -5,6 +5,14 @@
   "license": "MIT",
   "private": true,
   "description": "WhyWeave code change understanding desktop app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZhePanJ/WhyWeave.git"
+  },
+  "homepage": "https://github.com/ZhePanJ/WhyWeave#readme",
+  "bugs": {
+    "url": "https://github.com/ZhePanJ/WhyWeave/issues"
+  },
   "author": "WhyWeave contributors",
   "keywords": [
     "electron",
