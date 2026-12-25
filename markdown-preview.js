@@ -11,6 +11,7 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, function createWhyWeaveMarkdown() {
   const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown']);
   const ALLOWED_LINK_PROTOCOLS = new Set(['http', 'https', 'mailto']);
+  let activeImageLabel = '图片';
 
   // 根据文件扩展名判断是否按 Markdown 文档处理。
   // 输入：filePath 文件路径；输出：布尔值。
@@ -45,7 +46,7 @@
   }
 
   // 解析行内 Markdown：代码、链接、强调与删除线，所有文本均先转义再还原占位符。
-  // 输入：raw 行内文本、depth 递归深度；输出：安全 HTML 字符串。
+  // 输入：raw 行内文本、depth 递归深度，图片无 alt 时使用当前活动语言的占位标签；输出：安全 HTML 字符串。
   function renderInline(raw, depth = 0) {
     const source = String(raw ?? '')
       .replace(/\r\n?/g, '\n')
@@ -76,7 +77,7 @@
       (_match, alt, url, title) => {
         const safeUrl = sanitizeUrl(url);
         if (!safeUrl) return store(escapeHtml(alt));
-        const label = alt || '图片';
+        const label = alt || activeImageLabel;
         const titleText = title ? `${title} · ${safeUrl}` : safeUrl;
         return store(`<span class="markdown-image-placeholder" title="${escapeHtml(titleText)}">${escapeHtml(label)}</span>`);
       },
@@ -429,14 +430,20 @@
   }
 
   // 渲染完整 Markdown 文档，统一换行符与制表符后交给块级解析器。
-  // 输入：source Markdown 源文本；输出：安全 HTML 字符串。
-  function render(source) {
+  // 输入：source Markdown 源文本、options.language 用于选择图片占位标签语言；输出：安全 HTML 字符串。
+  function render(source, options = {}) {
     const normalized = String(source ?? '')
       .replace(/\r\n?/g, '\n')
       .replace(/\t/g, '  ')
       .replace(/[\uE000\uE001]/g, '');
     if (!normalized.trim()) return '';
-    return renderBlocks(normalized.split('\n'));
+    const previousImageLabel = activeImageLabel;
+    activeImageLabel = options?.language === 'en' ? 'Image' : '图片';
+    try {
+      return renderBlocks(normalized.split('\n'));
+    } finally {
+      activeImageLabel = previousImageLabel;
+    }
   }
 
   return {

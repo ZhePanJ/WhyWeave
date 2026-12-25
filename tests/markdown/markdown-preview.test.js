@@ -107,3 +107,10 @@ test('render 处理 Setext 标题、转义字符与空文档', () => {
   assert.equal(render('   \n\n'), '');
   assert.equal(render(null), '');
 });
+
+
+test('render 支持按语言选择无 alt 图片的占位标签', () => {
+  assert.equal(render('![](https://example.com/a.png)').includes('>图片</span>'), true);
+  assert.equal(render('![](https://example.com/a.png)', { language: 'en' }).includes('>Image</span>'), true);
+  assert.equal(render('![logo](https://example.com/a.png)', { language: 'en' }).includes('>logo</span>'), true);
+});

@@ -226,11 +226,28 @@
     return button;
   }
 
-  // 输入错误或提示文本，创建状态提示块并可附带重试按钮。
+  // 翻译后端返回的提示文本，支持单个文案以及“仓库名: 文案”按分号拼接的组合状态。
+  // 输入：raw 后端原始文案；输出：当前语言文案，无法识别时返回原文。
+  function localizeServerMessage(raw: string): string {
+    const text = String(raw || '');
+    if (!text) return '';
+    const direct = t(text);
+    if (direct !== text) return direct;
+    if (!/[\u3400-\u9fff]/.test(text)) return text;
+    if (t('当前分支与基线一致。') === '当前分支与基线一致。') return text;
+    return text.split('；').map((part) => {
+      const trimmed = part.trim();
+      const match = /^([^:：]+)[:：]\s*([\s\S]+)$/.exec(trimmed);
+      if (!match) return t(trimmed);
+      return `${match[1].trim()}: ${t(match[2].trim())}`;
+    }).join('; ');
+  }
+
+  // 输入错误或提示文本，翻译后创建状态提示块并可附带重试按钮。
   function statusBox(kind: 'error' | 'info' | 'warning', text: string, retry?: () => void): HTMLElement {
     const box = el('div', `intent-status intent-status-${kind}`);
     box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-    const copy = el('span', 'intent-status-text', text);
+    const copy = el('span', 'intent-status-text', localizeServerMessage(text));
     box.append(copy);
     if (retry) {
       box.append(actionButton(t('重试'), 'intent-button intent-button-small', retry));

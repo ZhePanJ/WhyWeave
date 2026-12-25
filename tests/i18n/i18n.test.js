@@ -45,3 +45,13 @@ test('translate 在中文下保留插值结果并在英文下翻译，支持数�
   );
   assert.equal(translate('未收录的文案', 'en'), '未收录的文案');
 });
+
+
+test('translate 优先翻译包含中文参数的精确文案，避免残留中文', () => {
+  assert.equal(translate('Git 分支：分离 HEAD', 'en'), 'Git branch: Detached HEAD');
+  assert.equal(translate('Git 分支：分离 HEAD（abc123）', 'en'), 'Git branch: Detached HEAD (abc123)');
+  assert.equal(translate('共 {0} 条记录', 'en', [3]), '3 records');
+  assert.equal(translate('当前系统语言：简体中文', 'en'), 'Current system language: Simplified Chinese');
+  assert.equal(translate('打开链接失败：{0}', 'en', ['boom']), 'Failed to open link: boom');
+  assert.equal(translate('未完成：{0}', 'en', ['Codex']), 'Incomplete: Codex');
+});

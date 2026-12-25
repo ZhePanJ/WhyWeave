@@ -481,7 +481,7 @@ function getRepositoryKey(repositoryPath) {
   return window.whyWeave.platform === 'win32' ? normalizedPath.toLowerCase() : normalizedPath;
 }
 
-// 相对时间用于最近打开卡片：当天显示“今天 HH:mm”，前一天显示“昨天”，更早显示日期。
+// 相对时间用于最近打开卡片：当天显示“今天 HH:mm”或“Today HH:mm”，前一天显示昨天，更早显示当前界面语言的日期。
 function formatRelativeTime(isoString) {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return isoString;
@@ -490,14 +490,15 @@ function formatRelativeTime(isoString) {
   const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const daysAgo = Math.round((todayStart - dateStart) / 86_400_000);
   if (daysAgo <= 0) {
-    const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-    return `今天 ${time}`;
+    const locale = activeLanguage === 'en' ? 'en-GB' : 'zh-CN';
+    const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+    return tr('今天 {0}', [time]);
   }
-  if (daysAgo === 1) return '昨天';
+  if (daysAgo === 1) return tr('昨天');
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+    return tr('{0}月{1}日', [date.getMonth() + 1, date.getDate()]);
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  return tr('{0}年{1}月{2}日', [date.getFullYear(), date.getMonth() + 1, date.getDate()]);
 }
 
 function getSpaceAvatar(name) {
@@ -662,8 +663,10 @@ function buildRepositoryDetails(repository) {
   const branch = document.createElement('span');
   branch.className = 'repository-branch';
   branch.textContent = repository.branch
-    ? `Git 分支：${repository.branch}`
-    : `Git 分支：分离 HEAD${repository.head ? `（${repository.head}）` : ''}`;
+    ? tr('Git 分支：{0}', [repository.branch])
+    : (repository.head
+      ? tr('Git 分支：分离 HEAD（{0}）', [repository.head])
+      : tr('Git 分支：分离 HEAD'));
 
   details.append(name, repositoryPath, branch);
   return details;
@@ -776,7 +779,7 @@ function getClientLabel(client) {
   return client || 'AI';
 }
 
-// 记录时间：今天与昨天带具体时刻，更早显示日期；无法解析时返回空字符串。
+// 记录时间：今天与昨天带具体时刻，更早显示日期，并按当前界面语言格式化；无法解析时返回空字符串。
 function formatRecordTime(isoString) {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return '';
@@ -784,22 +787,25 @@ function formatRecordTime(isoString) {
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const daysAgo = Math.round((todayStart - dateStart) / 86_400_000);
-  const clock = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  if (daysAgo <= 0) return `今天 ${clock}`;
-  if (daysAgo === 1) return `昨天 ${clock}`;
-  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  const locale = activeLanguage === 'en' ? 'en-GB' : 'zh-CN';
+  const clock = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (daysAgo <= 0) return tr('今天 {0}', [clock]);
+  if (daysAgo === 1) return tr('昨天 {0}', [clock]);
+  if (date.getFullYear() === now.getFullYear()) {
+    return tr('{0}月{1}日 {2}', [date.getMonth() + 1, date.getDate(), clock]);
+  }
+  return tr('{0}年{1}月{2}日', [date.getFullYear(), date.getMonth() + 1, date.getDate()]);
 }
 
 function describeGitStatus(status) {
   const code = String(status || '').trim();
-  if (!code) return '变更';
-  if (code === '??') return '新增';
-  if (code.startsWith('R')) return '重命名';
-  if (code.includes('D')) return '已删除';
-  if (code.includes('A')) return '新增';
-  if (code.includes('M')) return '修改';
-  return '变更';
+  if (!code) return tr('变更');
+  if (code === '??') return tr('新增');
+  if (code.startsWith('R')) return tr('重命名');
+  if (code.includes('D')) return tr('已删除');
+  if (code.includes('A')) return tr('新增');
+  if (code.includes('M')) return tr('修改');
+  return tr('变更');
 }
 
 function createChangeRepoChip(repository) {
@@ -1001,7 +1007,7 @@ function renderChangeRecords() {
   }
 
   const newest = changeRecords[0]?.capturedAt;
-  changeCaptionRange.textContent = newest ? `最近更新：${formatRecordTime(newest)}` : '';
+  changeCaptionRange.textContent = newest ? tr('最近更新：{0}', [formatRecordTime(newest)]) : '';
 
   if (changeErrorMessage) changeEmptyState.textContent = changeErrorMessage;
   else if (isChangeLoading && changeRecords.length === 0) changeEmptyState.textContent = '正在读取编码记录…';
@@ -1142,19 +1148,19 @@ async function loadChangeRecords() {
   }
 }
 
-// 详情页使用完整年月日，避免列表里的相对时间在跨天后失去参照。
+// 详情页使用完整年月日，避免列表里的相对时间在跨天后失去参照，并按当前界面语言格式化。
 function formatRecordDate(isoString) {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return '';
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  return tr('{0}年{1}月{2}日', [date.getFullYear(), date.getMonth() + 1, date.getDate()]);
 }
 
-// 把作者说明中的行号范围格式化为“第 28–46 行”；缺少行号时返回空串。
+// 把作者说明中的行号范围格式化为当前界面语言的“第 28–46 行”；缺少行号时返回空串。
 function formatCodeRefRange(ref) {
   if (!ref || !ref.lineStart) return '';
   return ref.lineEnd && ref.lineEnd !== ref.lineStart
-    ? `第 ${ref.lineStart}–${ref.lineEnd} 行`
-    : `第 ${ref.lineStart} 行`;
+    ? tr('第 {0}–{1} 行', [ref.lineStart, ref.lineEnd])
+    : tr('第 {0} 行', [ref.lineStart]);
 }
 
 // 用文件扩展名生成右侧代码角标，隐藏文件与无扩展名文件使用固定标签。
@@ -1370,7 +1376,7 @@ function createDetailDecisionRow(decision, index) {
   num.textContent = String(index + 1);
   const text = document.createElement('span');
   text.textContent = decision.choice;
-  if (decision.reason && decision.reason !== '未记录') row.title = `理由：${decision.reason}`;
+  if (decision.reason && decision.reason !== '未记录') row.title = tr('理由：{0}', [decision.reason]);
   row.append(num, text);
   return row;
 }
@@ -1491,32 +1497,33 @@ function renderChangeDetailRelated(record) {
     return;
   }
   changeDetailRelatedCard.hidden = false;
-  changeDetailRelatedCount.textContent = `共 ${group.length} 条`;
+  changeDetailRelatedCount.textContent = tr('共 {0} 条', [group.length]);
+  const english = activeLanguage === 'en';
   const rows = group.map((item) => {
     const isCurrent = item.id === record.id;
     const row = document.createElement(isCurrent ? 'div' : 'button');
     row.className = `workspace-related-record-row${isCurrent ? ' is-current' : ''}`;
     if (isCurrent) {
-      row.title = '当前正在查看的变更';
+      row.title = tr('当前正在查看的变更');
     } else {
       row.type = 'button';
-      row.title = `查看关联变更：${item.title || '未命名编码记录'}`;
+      row.title = tr('查看关联变更：{0}', [item.title || tr('未命名编码记录')]);
       row.addEventListener('click', () => openChangeDetail(item, null));
     }
     const repositoryText = (item.repositories || [])
       .map((repository) => repository?.name || (repository?.path ? getRepositoryName(repository.path) : ''))
       .filter(Boolean)
-      .join('、');
+      .join(english ? ', ' : '、');
     const copy = document.createElement('div');
     copy.className = 'workspace-related-record-copy';
     copy.append(
-      createInferenceElement('div', 'workspace-related-record-repo', repositoryText || '未关联仓库'),
-      createInferenceElement('div', 'workspace-related-record-title', item.title || '未命名编码记录'),
+      createInferenceElement('div', 'workspace-related-record-repo', repositoryText || tr('未关联仓库')),
+      createInferenceElement('div', 'workspace-related-record-title', item.title || tr('未命名编码记录')),
     );
     const meta = createInferenceElement(
       'span',
       'workspace-related-record-meta',
-      isCurrent ? '当前' : '查看 ›',
+      tr(isCurrent ? '当前' : '查看 ›'),
     );
     row.append(copy, meta);
     return row;
@@ -1631,9 +1638,9 @@ function renderChangeDetailSide(record) {
   }
 
   const materials = [
-    ['文', '技术方案'],
-    ['会', `${getClientLabel(record.client)} 会话记录`],
-    ['图', '代码地图'],
+    ['文', tr('技术方案')],
+    ['会', tr('{0} 会话记录', [getClientLabel(record.client)])],
+    ['图', tr('代码地图')],
   ];
   changeDetailMaterials.replaceChildren(...materials.map(([iconText, labelText]) => {
     const row = document.createElement('div');
@@ -1732,16 +1739,16 @@ function renderChangeDetailConversation(record) {
   const userPrompt = typeof record.userPrompt === 'string' ? record.userPrompt.trim() : '';
   const lastReply = typeof record.lastReply === 'string' ? record.lastReply.trim() : '';
   changeDetailConversationCard.hidden = !userPrompt && !lastReply;
-  renderConversationText(changeDetailUserPrompt, changeDetailUserPromptToggle, userPrompt, '未捕获用户输入。');
-  renderConversationText(changeDetailAssistantReply, changeDetailAssistantReplyToggle, lastReply, '未捕获最后一条回复。');
+  renderConversationText(changeDetailUserPrompt, changeDetailUserPromptToggle, userPrompt, tr('未捕获用户输入。'));
+  renderConversationText(changeDetailAssistantReply, changeDetailAssistantReplyToggle, lastReply, tr('未捕获最后一条回复。'));
   scheduleConversationToggleRefresh();
 }
 
 // 用选中的编码记录填充详情页，未捕获的字段以空状态或提示文案呈现。
 function renderChangeDetail(record) {
-  changeDetailSpaceName.textContent = activeSpace?.name || '项目空间';
+  changeDetailSpaceName.textContent = activeSpace?.name || tr('项目空间');
   changeDetailDate.textContent = formatRecordDate(record.capturedAt);
-  changeDetailTitle.textContent = record.title || '未命名编码记录';
+  changeDetailTitle.textContent = record.title || tr('未命名编码记录');
 
   const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
   changeDetailSummary.textContent = summary;
@@ -1797,9 +1804,9 @@ function createInferenceElement(tag, className, text) {
 }
 
 function getConfidenceLabel(confidence) {
-  if (confidence === 'high') return '高置信';
-  if (confidence === 'low') return '低置信';
-  return '中置信';
+  if (confidence === 'high') return tr('高置信');
+  if (confidence === 'low') return tr('低置信');
+  return tr('中置信');
 }
 
 // 渲染推断结论：目标、摘要、实现选择（含置信度与代码引用）、不确定之处和来源元信息。
@@ -1827,7 +1834,7 @@ function appendInferenceResult(container, result, meta) {
       );
       copy.append(head);
       if (decision.reason && decision.reason !== '未记录') {
-        copy.append(createInferenceElement('div', 'workspace-inference-reason', `理由：${decision.reason}`));
+        copy.append(createInferenceElement('div', 'workspace-inference-reason', tr('理由：{0}', [decision.reason])));
       }
       if (Array.isArray(decision.evidence) && decision.evidence.length > 0) {
         const refs = createInferenceElement('div', 'workspace-inference-refs');
@@ -1838,7 +1845,7 @@ function appendInferenceResult(container, result, meta) {
           const chip = createInferenceElement('button', 'workspace-inference-ref', chipText);
           chip.type = 'button';
           chip.title = refLabel;
-          chip.setAttribute('aria-label', `查看变更代码：${chipText}`);
+          chip.setAttribute('aria-label', tr('查看变更代码：{0}', [chipText]));
           chip.dataset.codeRefPath = ref.path;
           chip.dataset.repository = ref.repository || '';
           if (ref.lineStart) chip.dataset.lineStart = String(ref.lineStart);
@@ -1860,20 +1867,35 @@ function appendInferenceResult(container, result, meta) {
     }
     block.append(box);
   }
-  const metaParts = ['WhyWeave 推断'];
+  const metaParts = [tr('WhyWeave 推断')];
   if (meta?.model?.model) metaParts.push(meta.model.model);
   const time = formatRecordTime(meta?.createdAt);
   if (time) metaParts.push(time);
-  if (result.confidence) metaParts.push(`整体${getConfidenceLabel(result.confidence)}`);
+  if (result.confidence) metaParts.push(tr('整体{0}', [getConfidenceLabel(result.confidence)]));
   block.append(createInferenceElement('div', 'workspace-inference-meta', metaParts.join(' · ')));
   if (meta?.lastError?.message) {
     block.append(createInferenceElement(
       'div',
       'workspace-inference-notice is-error',
-      `上次重新生成失败：${meta.lastError.message}`,
+      tr('上次重新生成失败：{0}', [tr(meta.lastError.message)]),
     ));
   }
   container.append(block);
+}
+
+// 翻译推断证据裁剪说明，并处理嵌套在 hunk 细节里的中文行范围与预算原因。
+// 输入：item 后端生成的单条裁剪说明；输出：当前语言文本。
+function localizeInferenceOmission(item) {
+  const translated = tr(item);
+  if (activeLanguage !== 'en') return translated;
+  return translated
+    .replace(/新文件行 (\d+)-(\d+)/g, 'new file lines $1-$2')
+    .replace(/新文件行 (\d+)/g, 'new file line $1')
+    .replace(/超出单文件 (\d+) 行预算或总字符预算/g, 'exceeds the single-file $1-line budget or total character budget')
+    .replace(/超出单文件 (\d+) 行预算/g, 'exceeds the single-file $1-line budget')
+    .replace(/超出总字符预算/g, 'exceeds the total character budget')
+    .replace(/（([^）]*)）/g, ' ($1)')
+    .replace(/、/g, ', ');
 }
 
 // 渲染“解释依据”摘要：对话是否包含、代码证据覆盖范围、快照完整性与排除项。
@@ -1917,25 +1939,30 @@ function appendInferenceEvidence(container, preview) {
     ? preview.discussionExcludedByInferenceCount
     : 0;
   if (contextSummarized !== null && (contextCandidates > 0 || contextSummarized > 0 || preprocessIgnored > 0)) {
-    const parts = [`AI 预处理摘要 ${contextSummarized} 轮`];
-    if (preprocessIgnored > 0) parts.push(`过滤明显无关 ${preprocessIgnored} 轮`);
-    if (contextSelected !== null) parts.push(`结合代码采用 ${contextSelected} 条摘要`);
-    if (excludedByInference > 0) parts.push(`排除无关摘要 ${excludedByInference} 条`);
-    addItem(`前置讨论 · ${parts.join('，')}`);
+    const separator = activeLanguage === 'en' ? ', ' : '，';
+    const parts = [tr('AI 预处理摘要 {0} 轮', [contextSummarized])];
+    if (preprocessIgnored > 0) parts.push(tr('过滤明显无关 {0} 轮', [preprocessIgnored]));
+    if (contextSelected !== null) parts.push(tr('结合代码采用 {0} 条摘要', [contextSelected]));
+    if (excludedByInference > 0) parts.push(tr('排除无关摘要 {0} 条', [excludedByInference]));
+    addItem(tr('前置讨论 · {0}', [parts.join(separator)]));
   } else if (contextCandidates > 0) {
-    addItem(`前置讨论 · 候选 ${contextCandidates} 轮，生成时由 AI 预处理过滤并摘要`);
+    addItem(tr('前置讨论 · 候选 {0} 轮，生成时由 AI 预处理过滤并摘要', [contextCandidates]));
   }
   addItem(preview.promptChars > 0
-    ? `用户输入 · 已包含（${preview.promptChars} 字符）`
-    : '用户输入 · 未捕获');
+    ? tr('用户输入 · 已包含（{0} 字符）', [preview.promptChars])
+    : tr('用户输入 · 未捕获'));
   addItem(preview.replyChars > 0
-    ? `最终回复 · 已包含（${preview.replyChars} 字符）`
-    : '最终回复 · 未捕获');
+    ? tr('最终回复 · 已包含（{0} 字符）', [preview.replyChars])
+    : tr('最终回复 · 未捕获'));
   addItem(preview.changedFiles > 0
-    ? `代码变更 · 已包含 ${preview.includedFiles}/${preview.changedFiles} 个文件（${preview.includedChars} 字符）`
-    : '代码变更 · 没有捕获到文件');
+    ? tr('代码变更 · 已包含 {0}/{1} 个文件（{2} 字符）', [
+      preview.includedFiles,
+      preview.changedFiles,
+      preview.includedChars,
+    ])
+    : tr('代码变更 · 没有捕获到文件'));
   if (preview.captureState === 'partial') {
-    addItem('代码快照未完整捕获，部分变更证据可能缺失');
+    addItem(tr('代码快照未完整捕获，部分变更证据可能缺失'));
   }
   const excluded = Array.isArray(preview.excludedFiles) ? preview.excludedFiles : [];
   if (excluded.length > 0) {
@@ -1952,7 +1979,10 @@ function appendInferenceEvidence(container, preview) {
     const extra = omissions.length > 1
       ? (activeLanguage === 'en' ? `, etc. (${omissions.length} items)` : ` 等 ${omissions.length} 项`)
       : '';
-    addItem(tr('证据已按预算裁剪：{0}{1}', [omissions[0], extra]), omissions.join('\n'));
+    addItem(
+      tr('证据已按预算裁剪：{0}{1}', [localizeInferenceOmission(omissions[0]), extra]),
+      omissions.map((item) => localizeInferenceOmission(item)).join('\n'),
+    );
   }
   container.append(list);
 }
@@ -2003,11 +2033,17 @@ function renderInferenceState(record, state) {
     appendInferenceResult(body, state.result, state.meta);
   }
   if (groupCount > 1) {
-    const repoText = repositoryNames.length > 0 ? `（${repositoryNames.join('、')}）` : '';
+    const english = activeLanguage === 'en';
+    const repoText = repositoryNames.length > 0
+      ? (english ? ` (${repositoryNames.join(', ')})` : `（${repositoryNames.join('、')}）`)
+      : '';
     body.prepend(createInferenceElement(
       'div',
       'workspace-detail-infobox workspace-inference-shared',
-      `这条推断覆盖 ${groupCount} 条关联变更${repoText}，在任意一条关联记录中触发一次即可共享结果。`,
+      tr('这条推断覆盖 {0} 条关联变更{1}，在任意一条关联记录中触发一次即可共享结果。', [
+        groupCount,
+        repoText,
+      ]),
     ));
   }
   if (state.state === 'none') {
@@ -2126,40 +2162,57 @@ function openInferenceConfirm(force) {
     );
     inferenceConfirmDetails.append(row);
   };
-  addRow('模型', `${config.model || '未配置'}（${config.provider || 'openai-compatible'}）`);
+  const english = activeLanguage === 'en';
+  addRow(tr('模型'), tr('{0}（{1}）', [
+    config.model || tr('未配置'),
+    config.provider || 'openai-compatible',
+  ]));
   const groupCount = Number.isInteger(preview.recordCount) ? preview.recordCount : 1;
   const repositoryNames = Array.isArray(preview.repositoryNames) ? preview.repositoryNames : [];
   if (groupCount > 1) {
-    const repoText = repositoryNames.length > 0 ? ` · ${repositoryNames.join('、')}` : '';
-    addRow('关联变更', `${groupCount} 条记录${repoText}`);
+    const repoText = repositoryNames.length > 0
+      ? ` · ${repositoryNames.join(english ? ', ' : '、')}`
+      : '';
+    addRow(tr('关联变更'), tr('{0} 条记录{1}', [groupCount, repoText]));
   }
-  addRow('用户输入', preview.promptChars > 0 ? `已包含 · ${preview.promptChars} 字符` : '未包含');
-  addRow('最终回复', preview.replyChars > 0 ? `已包含 · ${preview.replyChars} 字符` : '未包含');
+  addRow(tr('用户输入'), preview.promptChars > 0
+    ? tr('已包含 · {0} 字符', [preview.promptChars])
+    : tr('未包含'));
+  addRow(tr('最终回复'), preview.replyChars > 0
+    ? tr('已包含 · {0} 字符', [preview.replyChars])
+    : tr('未包含'));
   const contextCandidates = Number.isInteger(preview.discussionCandidateCount)
     ? preview.discussionCandidateCount
     : 0;
   if (contextCandidates > 0) {
-    addRow('前置讨论', `候选 ${contextCandidates} 轮 · 生成时先由 AI 过滤明显无关内容并生成摘要`);
+    addRow(tr('前置讨论'), tr('候选 {0} 轮 · 生成时先由 AI 过滤明显无关内容并生成摘要', [contextCandidates]));
   }
-  addRow('代码证据', preview.changedFiles > 0
-    ? `${preview.includedFiles} / ${preview.changedFiles} 个文件 · ${preview.includedChars} 字符`
-    : '没有捕获到代码变更');
+  addRow(tr('代码证据'), preview.changedFiles > 0
+    ? tr('{0} / {1} 个文件 · {2} 字符', [
+      preview.includedFiles,
+      preview.changedFiles,
+      preview.includedChars,
+    ])
+    : tr('没有捕获到代码变更'));
   const stateLabels = { complete: '完整', partial: '部分捕获', failed: '捕获失败' };
-  addRow('快照状态', stateLabels[preview.captureState] || '未知');
+  addRow(tr('快照状态'), tr(stateLabels[preview.captureState] || '未知'));
   const warnings = [];
   if (groupCount > 1) {
-    warnings.push(`本次推断会合并发送 ${groupCount} 条关联记录中的对话和代码证据。`);
+    warnings.push(tr('本次推断会合并发送 {0} 条关联记录中的对话和代码证据。', [groupCount]));
   }
   if (contextCandidates > 0) {
-    warnings.push(`本次生成会分两步调用第三方 AI：先预处理 ${contextCandidates} 轮前置讨论、过滤明显无关内容并生成摘要，再把摘要和代码 diff 交给推断模型筛除无关摘要后再推断。`);
+    warnings.push(tr('本次生成会分两步调用第三方 AI：先预处理 {0} 轮前置讨论、过滤明显无关内容并生成摘要，再把摘要和代码 diff 交给推断模型筛除无关摘要后再推断。', [contextCandidates]));
   }
-  if (preview.captureState === 'partial') warnings.push('代码快照未完整捕获，部分变更证据可能缺失。');
-  if (preview.truncated) warnings.push('部分 diff 或未跟踪文件已按预算截断。');
+  if (preview.captureState === 'partial') {
+    warnings.push(tr('代码快照未完整捕获，部分变更证据可能缺失。'));
+  }
+  if (preview.truncated) warnings.push(tr('部分 diff 或未跟踪文件已按预算截断。'));
   if (Array.isArray(preview.excludedFiles) && preview.excludedFiles.length > 0) {
-    warnings.push(`有 ${preview.excludedFiles.length} 个文件按 Hook 规则排除，不会发送。`);
+    warnings.push(tr('有 {0} 个文件按 Hook 规则排除，不会发送。', [preview.excludedFiles.length]));
   }
   if (Array.isArray(preview.omissions) && preview.omissions.length > 0) {
-    warnings.push(`证据裁剪说明：${preview.omissions.slice(0, 2).join(' ')}`);
+    const omissionText = preview.omissions.slice(0, 2).map((item) => localizeInferenceOmission(item)).join(' ');
+    warnings.push(tr('证据裁剪说明：{0}', [omissionText]));
   }
   inferenceConfirmWarnings.textContent = warnings.join('\n');
   inferenceConfirmWarnings.hidden = warnings.length === 0;
@@ -2366,10 +2419,10 @@ async function loadDiffAtIndex(index, fileOverride = null) {
   appendDiffStats(lines);
 
   const footParts = [
-    result.kind === 'file' ? '来自本轮快照 · 未跟踪文件' : '来自本轮快照 · tracked.patch',
+    tr(result.kind === 'file' ? '来自本轮快照 · 未跟踪文件' : '来自本轮快照 · tracked.patch'),
   ];
-  if (result.truncated) footParts.push('已截断，仅显示锚点附近代码');
-  if (record.captureState === 'partial') footParts.push('快照未完整捕获');
+  if (result.truncated) footParts.push(tr('已截断，仅显示锚点附近代码'));
+  if (record.captureState === 'partial') footParts.push(tr('快照未完整捕获'));
   workspaceDiffFoot.textContent = footParts.join(' · ');
 }
 
@@ -3035,8 +3088,8 @@ function updateProjectDiffContextLabels(overview) {
     return;
   }
   const current = overview.currentBranch
-    || (overview.headSha ? `分离 HEAD ${overview.headSha}` : 'HEAD');
-  projectDiffCurrentLabel.textContent = `当前分支：${current}`;
+    || (overview.headSha ? tr('分离 HEAD {0}', [overview.headSha]) : 'HEAD');
+  projectDiffCurrentLabel.textContent = tr('当前分支：{0}', [current]);
   projectDiffCurrentLabel.title = projectDiffCurrentLabel.textContent;
   projectDiffTargetLabel.textContent = tr('目标分支：{0}', [overview.targetBranch || tr('未选择')]);
   projectDiffTargetLabel.title = projectDiffTargetLabel.textContent;
@@ -4437,7 +4490,7 @@ function getReaderMarkdownHtml(tab) {
   if (typeof tab.previewHtml === 'string') return tab.previewHtml;
   const source = tab.model ? tab.model.getValue() : '';
   if (window.WhyWeaveMarkdown?.render) {
-    tab.previewHtml = window.WhyWeaveMarkdown.render(source);
+    tab.previewHtml = window.WhyWeaveMarkdown.render(source, { language: activeLanguage });
     return tab.previewHtml;
   }
   const pre = document.createElement('pre');
@@ -5060,7 +5113,7 @@ function formatReaderRowTitle(relativePath, gitStatusNote) {
   return gitStatusNote ? `${relativePath} · ${gitStatusNote}` : relativePath;
 }
 
-// 把后端返回的 Git 状态应用到文件或目录行，先清除旧状态类名再设置新状态与悬停标题。
+// 把后端返回的 Git 状态应用到文件或目录行，按当前界面语言设置悬停标题并先清除旧状态类名。
 function applyReaderGitStatus(row, relativePath, gitStatus, isDirectory = false) {
   for (const status of Object.keys(READER_GIT_STATUS_LABELS)) {
     row.classList.remove(`git-status-${status}`);
@@ -5071,8 +5124,11 @@ function applyReaderGitStatus(row, relativePath, gitStatus, isDirectory = false)
     row.title = relativePath;
     return;
   }
+  const localizedLabel = tr(label);
   row.classList.add(`git-status-${gitStatus}`);
-  const note = isDirectory ? `目录包含 Git 变更：${label}` : `Git 状态：${label}`;
+  const note = isDirectory
+    ? tr('目录包含 Git 变更：{0}', [localizedLabel])
+    : tr('Git 状态：{0}', [localizedLabel]);
   row.dataset.gitStatusNote = note;
   row.title = formatReaderRowTitle(relativePath, note);
 }
@@ -5228,7 +5284,7 @@ async function toggleReaderDirectory(row, children, repositoryIndex, relativePat
   const space = activeSpace;
   const loading = document.createElement('p');
   loading.className = 'reader-tree-loading';
-  loading.textContent = '正在读取…';
+  loading.textContent = tr('正在读取…');
   children.replaceChildren(loading);
 
   let result;
@@ -5255,7 +5311,7 @@ async function toggleReaderDirectory(row, children, repositoryIndex, relativePat
   if (result.entries.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'reader-tree-loading';
-    empty.textContent = '空目录';
+    empty.textContent = tr('空目录');
     children.replaceChildren(empty);
     return;
   }
@@ -5347,7 +5403,7 @@ async function performReaderDirectoryReload(row, children, repositoryIndex, rela
   if (ordered.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'reader-tree-loading';
-    empty.textContent = '空目录';
+    empty.textContent = tr('空目录');
     children.replaceChildren(empty);
   } else {
     ordered.forEach((element, index) => {
@@ -5722,7 +5778,7 @@ function getWorkspaceTerminalTabSessions() {
 // 输入：session 终端会话对象、options { active, onActivate }；输出：标签 DOM 元素。
 function createWorkspaceTerminalTabElement(session, options = {}) {
   const tabActive = Boolean(options.active);
-  const tabLabel = session.repositoryName || '终端';
+  const tabLabel = session.repositoryName || tr('终端');
   const tab = document.createElement('div');
   tab.className = 'workspace-terminal-tab';
   tab.classList.toggle('active', tabActive);
@@ -5744,8 +5800,10 @@ function createWorkspaceTerminalTabElement(session, options = {}) {
   close.type = 'button';
   close.className = 'workspace-terminal-tab-close';
   close.textContent = '×';
-  close.title = '关闭终端';
-  close.setAttribute('aria-label', `关闭终端 ${label.textContent}`);
+  close.title = tr('关闭终端');
+  close.setAttribute('aria-label', session.repositoryName
+    ? tr('关闭终端 {0}', [tabLabel])
+    : tr('关闭终端'));
   close.addEventListener('click', (event) => {
     event.stopPropagation();
     void requestCloseTerminalSession(session.id);
@@ -6111,7 +6169,7 @@ function syncWorkspaceTerminalUi() {
 // 同步终端窗格内部标题栏，显示该窗格名称、shell 与工作目录。
 // 输入：session 终端会话对象；输出：无，直接更新窗格标题栏文本与提示。
 function syncTerminalPaneHeader(session) {
-  const title = session.repositoryName || '终端';
+  const title = session.repositoryName || tr('终端');
   session.paneTitle.textContent = title;
   session.paneTitle.title = [session.repositoryName, session.cwd, session.shell]
     .filter(Boolean)
@@ -6488,8 +6546,8 @@ function openTerminalCloseConfirm(session) {
   if (!terminalCloseConfirm.hidden) closeTerminalCloseConfirm(false);
   terminalCloseConfirmTrigger = document.activeElement;
   terminalCloseConfirmSessionId = session.id;
-  const name = session.repositoryName || '终端';
-  terminalCloseConfirmCopy.textContent = `“${name}”中仍有进程正在运行，关闭终端后这些进程将终止。`;
+  const name = session.repositoryName || tr('终端');
+  terminalCloseConfirmCopy.textContent = tr('“{0}”中仍有进程正在运行，关闭终端后这些进程将终止。', [name]);
   terminalCloseConfirm.hidden = false;
   terminalCloseConfirmCancel.focus();
   return new Promise((resolve) => {
@@ -6657,7 +6715,7 @@ async function createWorkspaceTerminal(repositoryIndex = 0, options = {}) {
     || quickCommand?.name
     || (typeof repository?.name === 'string' && repository.name.trim()
       ? repository.name.trim()
-      : `终端 ${terminalSessions.length + 1}`);
+      : tr('终端 {0}', [terminalSessions.length + 1]));
   const initialCwd = typeof repository?.path === 'string' ? repository.path : '';
   const sessionId = createTerminalSessionId();
   const pane = document.createElement('div');
@@ -8864,22 +8922,29 @@ async function applyHookSelection(reinstall = false) {
     const results = Array.isArray(result?.results) ? result.results : [];
     const succeeded = results.filter((item) => item.ok);
     const failed = results.filter((item) => !item.ok);
+    const english = activeLanguage === 'en';
+    const nameList = (items) => items.map((item) => item.name).join(english ? ', ' : '、');
+    const failedList = failed.map((item) => (
+      english
+        ? `${item.name} (${tr(item.message)})`
+        : `${item.name}（${tr(item.message)}）`
+    )).join(english ? '; ' : '；');
     const messages = [];
     if (succeeded.length > 0) {
       if (reinstall) {
-        messages.push(`已重新安装：${succeeded.map((item) => item.name).join('、')}。`);
+        messages.push(tr('已重新安装：{0}。', [nameList(succeeded)]));
       } else {
         const added = succeeded.filter((item) => !item.previouslyConfigured);
         const updated = succeeded.filter((item) => item.previouslyConfigured);
-        if (added.length > 0) messages.push(`已配置：${added.map((item) => item.name).join('、')}。`);
-        if (updated.length > 0) messages.push(`已更新现有配置：${updated.map((item) => item.name).join('、')}。`);
+        if (added.length > 0) messages.push(tr('已配置：{0}。', [nameList(added)]));
+        if (updated.length > 0) messages.push(tr('已更新现有配置：{0}。', [nameList(updated)]));
       }
       messages.push(tr('如需生成作者说明，请在下方初始化项目指令。'));
     }
     if (failed.length > 0) {
-      messages.push(`未完成：${failed.map((item) => `${item.name}（${item.message}）`).join('；')}`);
+      messages.push(tr('未完成：{0}', [failedList]));
     }
-    if (messages.length === 0 && result?.message) messages.push(result.message);
+    if (messages.length === 0 && result?.message) messages.push(tr(result.message));
     showHookSetupStatus(
       messages.join(' '),
       failed.length > 0 || (!result?.ok && results.length === 0),
@@ -8893,7 +8958,7 @@ async function applyHookSelection(reinstall = false) {
     hookToast.hidden = true;
   } catch {
     showHookSetupStatus(
-      reinstall ? '重新安装 Hook 时发生错误，请重试。' : '安装 Hook 时发生错误，请重试。',
+      tr(reinstall ? '重新安装 Hook 时发生错误，请重试。' : '安装 Hook 时发生错误，请重试。'),
       true,
     );
   } finally {

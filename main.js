@@ -1197,22 +1197,22 @@ ipcMain.handle('search:workspace', async (_event, payload) => {
 
 ipcMain.handle('app:open-external', async (_event, rawUrl) => {
   if (typeof rawUrl !== 'string' || rawUrl.length > 4096) {
-    return { ok: false, message: '链接地址无效。' };
+    return { ok: false, message: mainT('链接地址无效。') };
   }
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return { ok: false, message: '链接地址无效。' };
+    return { ok: false, message: mainT('链接地址无效。') };
   }
   if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
-    return { ok: false, message: '不支持打开该类型的链接。' };
+    return { ok: false, message: mainT('不支持打开该类型的链接。') };
   }
   try {
     await shell.openExternal(parsed.toString());
     return { ok: true };
   } catch (error) {
-    return { ok: false, message: `打开链接失败：${error.message}` };
+    return { ok: false, message: mainT('打开链接失败：{0}', [error.message]) };
   }
 });
 
@@ -1675,9 +1675,9 @@ async function confirmCloseRunningTerminals(window, target) {
   const options = {
     type: 'warning',
     title: target.title,
-    message: '终端中仍有进程正在运行。',
+    message: mainT('终端中仍有进程正在运行。'),
     detail: target.detail,
-    buttons: ['仍要关闭', '取消'],
+    buttons: [mainT('仍要关闭'), mainT('取消')],
     defaultId: 1,
     cancelId: 1,
   };
@@ -1753,8 +1753,8 @@ function createWindow(options = {}) {
     if (closePromptOpen) return;
     closePromptOpen = true;
     void confirmCloseRunningTerminals(window, {
-      title: '关闭窗口',
-      detail: '关闭窗口后，该窗口中的终端及其运行中的进程都将终止。',
+      title: mainT('关闭窗口'),
+      detail: mainT('关闭窗口后，该窗口中的终端及其运行中的进程都将终止。'),
     })
       .then((confirmed) => {
         closePromptOpen = false;
@@ -1822,8 +1822,8 @@ app.on('before-quit', (event) => {
       if (quitPromptOpen) return;
       quitPromptOpen = true;
       void confirmCloseRunningTerminals(null, {
-        title: '退出 WhyWeave',
-        detail: '退出后，所有终端及其运行中的进程都将终止。',
+        title: mainT('退出 WhyWeave'),
+        detail: mainT('退出后，所有终端及其运行中的进程都将终止。'),
       })
         .then((confirmed) => {
           quitPromptOpen = false;
