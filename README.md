@@ -10,6 +10,26 @@ It is not a replacement for AI coding tools such as Codex, Claude Code, or Qoder
 
 [Quick Start (Chinese)](docs/quick-start.md) · [Hook Extension Guide](docs/hook-extension-guide.md) · [Chinese README](README.zh-CN.md)
 
+## Screenshots
+
+![Code references demo: click the reference count on applyFilters, view resolved references, and jump to the call in board.js](assets/screenshots/code-references.gif)
+
+*Code references: click a declaration's reference count to inspect resolved references, then jump directly to a call site.*
+
+![Code Reading and References](assets/screenshots/code-reading.png)
+
+*Code Reading: browse files read-only, inspect declarations and resolved references, and switch between open files.*
+
+![Change Understanding](assets/screenshots/change-understanding.png)
+
+*Change Understanding: review the captured user input, final reply, structured author note, and code locations involved in a change.*
+
+![Workspace Search](assets/screenshots/workspace-search.png)
+
+*Workspace Search: search paths and contents across the project space and open results in the reader.*
+
+Screenshots use a synthetic demo repository and a synthetic Hook session.
+
 ## What WhyWeave Is
 
 - **Code Reader**: Browses local repositories read-only with multi-tab, split view, Markdown preview, and workspace content search.

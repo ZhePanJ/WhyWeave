@@ -10,6 +10,26 @@ WhyWeave 把本地代码仓库、AI 编码会话和改动意图放在同一个�
 
 [Quick Start](docs/quick-start.md) · [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md) · [English Hook guide](docs/hook-extension-guide.md)
 
+## 界面截图
+
+![代码引用演示：点击 applyFilters 的引用数，查看已解析引用并跳转到 board.js 中的调用位置](assets/screenshots/code-references.gif)
+
+*代码引用：点击声明行末尾的引用数查看已解析引用，并直接跳转到调用位置。*
+
+![代码阅读与引用](assets/screenshots/code-reading.png)
+
+*代码阅读：只读浏览文件，查看声明与已解析引用，并在多个打开的文件之间切换。*
+
+![变更理解](assets/screenshots/change-understanding.png)
+
+*变更理解：查看捕获的用户输入、最后回复、结构化作者说明，以及改动涉及的代码位置。*
+
+![搜索工作区](assets/screenshots/workspace-search.png)
+
+*搜索工作区：在项目空间中搜索文件路径和内容，并在阅读器中打开结果。*
+
+截图使用合成的演示仓库与合成 Hook 会话。
+
 ## WhyWeave 是什么
 
 - **代码阅读器**：以只读方式浏览本地仓库，支持多标签、分屏、Markdown 预览、工作区内容搜索。
