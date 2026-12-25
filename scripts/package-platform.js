@@ -138,6 +138,26 @@ function ensureHookDependencies() {
   });
 }
 
+// 检查本机 Electron 二进制；Electron 45 起不再随依赖安装自动下载，缺失时执行包内安装脚本供 electron-builder 使用。
+function ensureElectronRuntime() {
+  const electronDir = path.join(ROOT_DIR, 'node_modules', 'electron');
+  if (fs.existsSync(path.join(electronDir, 'dist'))) return;
+  const installScript = path.join(electronDir, 'install.js');
+  if (!fs.existsSync(installScript)) {
+    throw new Error('未找到 Electron 安装脚本，请先在项目根目录执行 npm install。');
+  }
+  console.log('Electron 二进制未安装，正在下载...');
+  runCommand(process.execPath, [installScript], { cwd: ROOT_DIR });
+}
+
+// 判断目标是否与当前宿主平台和架构一致，用于决定是否保留本机 electronDist。
+function isHostTarget(target) {
+  const hostPlatform = process.platform === 'darwin'
+    ? 'mac'
+    : (process.platform === 'win32' ? 'win' : process.platform);
+  return hostPlatform === target.platform && process.arch === target.arch;
+}
+
 // 输入目标信息，编译 TypeScript 并生成 sidecar 到独立临时目录；返回 { stagingDir, hookPath }，避免覆盖 hook/release 中本机 Hook。
 function buildHook(target) {
   const tscPath = requireResolved(
@@ -181,10 +201,7 @@ function createBuilderConfig(target, stagingDir) {
     to: 'whyweave-hook',
     filter: [target.hookName],
   }];
-  const hostPlatform = process.platform === 'darwin'
-    ? 'mac'
-    : (process.platform === 'win32' ? 'win' : process.platform);
-  if (hostPlatform !== target.platform || process.arch !== target.arch) delete config.electronDist;
+  if (!isHostTarget(target)) delete config.electronDist;
   const configDir = path.join(ROOT_DIR, 'dist');
   fs.mkdirSync(configDir, { recursive: true });
   const configPath = path.join(configDir, `.whyweave-builder-${target.key}.json`);
@@ -218,7 +235,7 @@ function buildIntent() {
   });
 }
 
-// 入口：解析目标、校验工具链、编译 intent、构建 Hook sidecar、生成临时配置并执行 electron-builder，结束后清理临时配置。
+// 入口：解析目标、校验工具链、编译 intent、准备宿主机 Electron 运行时、构建 Hook sidecar、生成临时配置并执行 electron-builder，结束后清理临时配置。
 function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -230,6 +247,7 @@ function main() {
   console.log('准备 Tree-sitter 资源...');
   runCommand(process.execPath, [path.join(ROOT_DIR, 'scripts', 'prepare-grammars.js')]);
   buildIntent();
+  if (isHostTarget(target)) ensureElectronRuntime();
   ensureHookDependencies();
   const { stagingDir, hookPath } = buildHook(target);
   const { configPath, outputDir } = createBuilderConfig(target, stagingDir);
