@@ -92,6 +92,10 @@ contextBridge.exposeInMainWorld('whyWeave', {
   installHooks: (clientIds) => ipcRenderer.invoke('hooks:install', clientIds),
   reinstallHooks: (clientIds) => ipcRenderer.invoke('hooks:reinstall', clientIds),
   dismissHookOnboarding: () => ipcRenderer.invoke('hooks:dismiss-onboarding'),
+  scanProjectInstructions: () => ipcRenderer.invoke('hooks:project-instructions:scan'),
+  initializeProjectInstruction: (repositoryPath) => (
+    ipcRenderer.invoke('hooks:project-instructions:initialize', repositoryPath)
+  ),
   onOpenSettings: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('settings:open', listener);

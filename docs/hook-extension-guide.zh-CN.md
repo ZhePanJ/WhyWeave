@@ -116,7 +116,41 @@ Electron 应用通过 `capture-reader.js` 读取用户数据目录下的 `captur
 - **退出状态：** 采集失败不能阻塞客户端；安装和卸载的参数或配置错误才以非零状态退出。
 - **写入：** 事件、快照和诊断都使用原子写入。重试通过基于内容的幂等键去重。
 
-## 4. 接入新客户端：逐步操作
+## 4. 其他 AI 编程工具的接入评估
+
+当前仓库已支持 `codex` 和 `qoder`。是否容易接入其他工具，主要取决于客户端是否暴露**可配置的外部命令 Hook**，以及能否提供稳定的生命周期事件。
+
+### 4.1 判断标准
+
+| 难度 | 客户端特征 | 主要改动范围 |
+| --- | --- | --- |
+| 低 | 提供命令 Hook；通过 stdin 传入 JSON；有会话开始、用户提交 prompt、回合结束等生命周期事件；配置为可合并的 JSON 文件 | 新增 `hook/src/clients/<client>.ts`、加入 `Client` 与注册表、补充 `hook-onboarding.js` 检测/安装与显示名称、增加安装指南和脱敏样本测试 |
+| 中 | 有命令 Hook，但事件名称或语义不同；缺少 `turn_id`、附加工作区目录等可选字段；配置结构需要嵌套映射或有特殊权限要求 | 在适配器中做事件/字段映射，明确降级行为与已知限制；可能需要在配置写入/引导中处理客户端差异 |
+| 高 / 当前不适合 | 没有稳定的外部命令 Hook；只能通过 IDE 插件、SDK 或专有协议接入；无法观察会话开始、用户输入和回合结束 | 不能只新增适配器完成，需要新的桥接进程、插件或会话文件监听方案，超出当前 Hook 架构范围 |
+
+接入前先确认目标客户端能稳定提供：
+
+1. 可配置的命令 Hook，且可区分会话开始、用户 prompt 提交、回合结束（或能合理映射到 `SessionStart`、`UserPromptSubmit`、`Stop`）。
+2. 事件 JSON 中包含会话 id、工作目录和 prompt / 最终回复等标准化字段。
+3. 可接受的 stdout / 退出码协议，且不会因 Hook 失败阻塞客户端。
+4. 配置文件可以安全合并，安装和卸载不会破坏用户的无关配置。
+
+### 4.2 候选工具初步评估
+
+以下判断基于公开 Hook 文档和当前 `ClientAdapter` 架构，落地前仍需按目标版本的真实负载核实：
+
+| 工具 | 结论 | 说明 |
+| --- | --- | --- |
+| Qoder | 已支持 | 现有适配器在 `hook/src/clients/qoder.ts`。 |
+| Codex | 已支持 | 现有适配器在 `hook/src/clients/codex.ts`。 |
+| Claude Code | 容易，预计低到中等改动 | 官方提供命令 Hooks、stdin JSON 负载和 `SessionStart`、`UserPromptSubmit`、`Stop` 等生命周期事件；主要工作是核对字段名、配置路径/结构和 stdout 协议后新增适配器。参考 [Hooks reference](https://code.claude.com/docs/en/hooks) 与 [Hooks guide](https://code.claude.com/docs/en/hooks-guide)。 |
+| Gemini CLI | 较容易，预计低到中等改动 | 官方有 Hooks 文档和事件参考，允许在生命周期节点执行脚本或程序；需要核实事件名称、字段、配置位置以及输出协议后映射到标准事件。参考 [Gemini CLI hooks](https://geminicli.com/docs/hooks/) 与 [Hooks reference](https://geminicli.com/docs/hooks/reference/)。 |
+| Cursor | 视版本而定，预计中等改动 | 已有 Hooks 能力，但不同版本的事件集合、配置格式和字段演进较快；接入前必须确认目标版本是否提供所需的会话开始/提交/结束事件及 JSON stdin 负载，不要直接照搬第三方文章字段。 |
+| 只有插件 / SDK、没有命令 Hook 的工具 | 当前不适合直接接入 | 需要新增插件或 SDK 桥接，或者在客户端提供稳定会话文件后新增读取路径；不能复用现有“短生命周期命令行 + stdin JSON”模型。 |
+
+建议优先评估 Claude Code 和 Gemini CLI，因为它们的 Hook 模型与当前标准事件最接近。每接入一个客户端，应同时提交：适配器、注册表变更、`hook-onboarding.js` 检测与安装支持、脱敏 fixture、安装指南，以及按第 7 节完成的手动验证记录。
+
+## 5. 接入新客户端：逐步操作
 
 仓库当前的示例客户端是 `codex` 和 `qoder`。每个客户端位于独立的 `hook/src/clients/<client>.ts` 并实现同一 `ClientAdapter` 接口；修改其中一个客户端的适配器不应影响其他客户端。
 
@@ -321,7 +355,7 @@ npm run hook:package
 
 `hook/release/whyweave-hook` 会通过 Electron Builder 的 `extraResources` 复制为 `resources/whyweave-hook/`。每个目标平台需要分别构建可执行文件。
 
-## 5. 兼容性与隐私规则
+## 6. 兼容性与隐私规则
 
 - **只做白名单：** 新增持久化字段时，需要在 `NormalizedInput`、`WhyWeaveEvent`、`capture-reader.js` 和界面代码中显式添加。默认不要持久化完整原始负载。
 - **诊断不包含敏感信息：** 诊断文件可以记录阶段、错误码、消息、客户端/事件来源、关联 id 和是否可重试，但不能包含 prompt、回复或源码。
@@ -330,9 +364,9 @@ npm run hook:package
 - **适配器版本：** 事件和诊断来源当前写入 `adapter_version: 1`。不要在未评估读取端和版本策略的情况下静默改变标准化字段语义。
 - **项目空间隔离：** 只有事件中的 `workspace.repositories` 与项目空间配置的仓库匹配时，记录才会出现在该空间。附加工作区目录必须是实际解析出的仓库，不能是任意路径。
 
-## 6. 手动验证清单
+## 7. 手动验证清单
 
-仓库当前没有自动化测试套件，至少验证以下内容：
+仓库已有 `npm test` 自动化测试（主要覆盖桌面端各模块），Hook 适配器改动仍至少验证以下内容：
 
 1. `npm run hook:build` 在严格 TypeScript 下编译成功。
 2. 对每个标准事件，通过以下命令输入脱敏样本：
@@ -349,7 +383,7 @@ npm run hook:package
 9. 在真实客户端会话中验证项目信任和三个事件，确认记录出现在 WhyWeave 对应项目空间的列表和详情页中。
 10. 如果有可见的界面或引导改动，使用临时 Electron 配置目录启动应用，验证检测、安装、重新安装和客户端名称展示。
 
-## 7. 贡献者文件地图
+## 8. 贡献者文件地图
 
 | 区域 | 主要文件 |
 | --- | --- |

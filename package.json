@@ -68,6 +68,7 @@
       "i18n.js",
       "markdown-preview.js",
       "project-diff.js",
+      "project-instructions.js",
       "record-confirmations.js",
       "record-views.js",
       "preload.js",

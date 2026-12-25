@@ -4,7 +4,7 @@ English version: [README.md](README.md)
 
 这是一个独立的 TypeScript 命令行程序。Codex 或 Qoder 会将它作为短时进程启动，并通过标准输入传入一个 Hook 事件 JSON 对象。它不会启动 Electron、调用模型或判断任务边界。事件文件只保存在本机。
 
-需要接入其他 AI 编程工具？请查看 [Hook 扩展实现手册](../docs/hook-extension-guide.zh-CN.md)。
+需要接入其他 AI 编程工具？请查看 [Hook 扩展实现手册](../docs/hook-extension-guide.zh-CN.md)，其中包含 Claude Code、Gemini CLI 等候选工具的接入难度评估和完整实现步骤。
 
 ## 构建与运行
 

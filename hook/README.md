@@ -4,7 +4,7 @@
 
 This is a standalone TypeScript command-line program. Codex or Qoder runs it as a short-lived process and sends one event JSON object on stdin. It does not start Electron, call a model, or decide task boundaries. Event files remain on the local machine.
 
-Adding support for another AI coding client? See the [Hook Adapter Implementation Guide](../docs/hook-extension-guide.md).
+Adding support for another AI coding client? See the [Hook Adapter Implementation Guide](../docs/hook-extension-guide.md), including effort assessments for candidate tools such as Claude Code and Gemini CLI.
 
 ## Build and run
 

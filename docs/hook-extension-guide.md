@@ -116,7 +116,41 @@ Snapshot manifests (`capture/v1/snapshots/<snapshot_id>/manifest.json`) use `sco
 - **Exit status:** capture failures do not make the Hook block the client. Install and uninstall argument/configuration errors exit non-zero.
 - **Writes:** event, snapshot, and diagnostic writes are atomic. Retries are deduplicated by a content-derived idempotency key.
 
-## 4. Adding a Client: Step-by-Step
+## 4. Assessing Other AI Coding Tools
+
+The repository currently supports `codex` and `qoder`. How easy another tool is to add depends mainly on whether it exposes **configurable external command hooks** and stable lifecycle events.
+
+### 4.1 Criteria
+
+| Effort | Client characteristics | Main change surface |
+| --- | --- | --- |
+| Low | Provides command hooks; sends JSON on stdin; emits session start, user prompt submission, and turn end events; stores configuration in mergeable JSON | Add `hook/src/clients/<client>.ts`, extend `Client` and the registry, update `hook-onboarding.js` detection/install/display labels, add an installation guide and redacted fixture tests |
+| Medium | Has command hooks, but event names or semantics differ; lacks optional fields such as `turn_id` or additional workspace directories; config needs nested mapping or special permissions | Map events/fields in the adapter, document fallback behavior and limitations; possibly handle client-specific config writing or onboarding details |
+| High / not currently suitable | No stable external command hook; only an IDE plugin, SDK, or proprietary protocol; cannot observe session start, user prompt, and turn end | Cannot be handled by adding an adapter alone; needs a bridge process, plugin, or session-file watcher beyond the current Hook architecture |
+
+Before starting, confirm the target client reliably provides:
+
+1. Configurable command hooks that distinguish session start, user prompt submission, and turn end (or can map cleanly to `SessionStart`, `UserPromptSubmit`, and `Stop`).
+2. Event JSON containing a session id, working directory, prompt / final assistant reply, and related normalized fields.
+3. An acceptable stdout / exit-code protocol that does not block the client when capture fails.
+4. A configuration file that can be merged safely so install and uninstall preserve unrelated user settings.
+
+### 4.2 Initial Assessment of Candidate Tools
+
+These judgments are based on public hook documentation and the current `ClientAdapter` architecture. Verify actual payloads against the target client version before implementing:
+
+| Tool | Conclusion | Notes |
+| --- | --- | --- |
+| Qoder | Supported | Existing adapter: `hook/src/clients/qoder.ts`. |
+| Codex | Supported | Existing adapter: `hook/src/clients/codex.ts`. |
+| Claude Code | Easy; likely low-to-medium effort | Official hooks support command hooks, JSON stdin payloads, and lifecycle events including `SessionStart`, `UserPromptSubmit`, and `Stop`. Main work is verifying field names, config path/format, and stdout protocol, then adding an adapter. See [Hooks reference](https://code.claude.com/docs/en/hooks) and [Hooks guide](https://code.claude.com/docs/en/hooks-guide). |
+| Gemini CLI | Relatively easy; likely low-to-medium effort | Official hooks docs and event reference allow scripts/programs to run at lifecycle points. Verify event names, fields, config location, and output protocol before mapping to canonical events. See [Gemini CLI hooks](https://geminicli.com/docs/hooks/) and [Hooks reference](https://geminicli.com/docs/hooks/reference/). |
+| Cursor | Version-dependent; likely medium effort | Hooks exist, but event sets, config formats, and fields change quickly across versions. Confirm the target version exposes the required session-start/prompt-submit/stop events and JSON stdin payload; do not copy field names from third-party articles. |
+| Plugin/SDK-only tools without command hooks | Not currently suitable | Requires a plugin/SDK bridge or a new reader for stable client session files. The existing "short-lived CLI + stdin JSON" model does not apply. |
+
+Prefer evaluating Claude Code and Gemini CLI first because their hook models are closest to the canonical events. Each new client should include an adapter, registry change, `hook-onboarding.js` detection/install support, redacted fixtures, an installation guide, and the manual verification record from Section 7.
+
+## 5. Adding a Client: Step-by-Step
 
 The current examples in the repository are `codex` and `qoder`. Each client lives in its own `hook/src/clients/<client>.ts` and implements the same `ClientAdapter` interface; changing one client's adapter should not affect other clients.
 
@@ -321,7 +355,7 @@ npm run hook:package
 
 `hook/release/whyweave-hook` is copied into the packaged Electron application as `resources/whyweave-hook/`. Build one binary per target platform.
 
-## 5. Compatibility and Privacy Rules
+## 6. Compatibility and Privacy Rules
 
 - **Allowlist only:** add new persisted fields explicitly in `NormalizedInput`, `WhyWeaveEvent`, `capture-reader.js`, and UI code. Never persist the complete raw payload by default.
 - **No secrets in diagnostics:** diagnostic files may contain stage, error code, message, client/event source, ids, and retryability, but never prompts, replies, or source code.
@@ -330,9 +364,9 @@ npm run hook:package
 - **Adapter version:** event and diagnostic source records currently write `adapter_version: 1`. Do not silently change normalized meanings without reviewing readers and versioning.
 - **Scope isolation:** a client event only appears under a project space when `workspace.repositories` matches repositories configured for that space. Extra workspace directories must be real resolved repositories, not arbitrary paths.
 
-## 6. Manual Verification Checklist
+## 7. Manual Verification Checklist
 
-The repository has no automated test suite. Verify at least:
+The repository now has an `npm test` automated test suite (mainly covering desktop modules). Hook adapter changes still require at least the following verification:
 
 1. `npm run hook:build` succeeds under strict TypeScript.
 2. For each canonical event, feed a redacted fixture through:
@@ -349,7 +383,7 @@ The repository has no automated test suite. Verify at least:
 9. Test a real client session, including project trust, then verify the event appears in the WhyWeave project space list and detail page.
 10. If UI/onboarding changes are visible, run the Electron app with a temporary profile and verify detection, install, reinstall, and display labels.
 
-## 7. File Map for Contributors
+## 8. File Map for Contributors
 
 | Area | Primary files |
 | --- | --- |

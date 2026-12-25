@@ -9,6 +9,12 @@ const fs = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  getProjectInstructionTemplate,
+  listProjectInstructionRepositories,
+  scanProjectInstructions,
+  initializeRepositoryInstructions,
+} = require('./project-instructions');
 
 const execFileAsync = promisify(execFile);
 const HOOK_MANAGED_MARKER = '--whyweave-managed-by=whyweave-hook-v1';
@@ -282,11 +288,54 @@ async function installHooksForTools(clientIds) {
   return { ok: results.every((result) => result.ok), results, tools };
 }
 
+function getSpacesDirectory() {
+  return path.join(app.getPath('userData'), 'spaces');
+}
+
+function normalizeRepositoryPathKey(repositoryPath) {
+  const resolved = path.resolve(repositoryPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+// 扫描当前用户项目空间中的仓库，返回每个仓库的 AGENTS.md / CLAUDE.md 状态和可复制模板。
+// 输入：无；输出：包含 repositories、template 和错误信息的扫描结果。
+async function scanProjectInstructionRepositories() {
+  const result = await scanProjectInstructions({ spacesDirectory: getSpacesDirectory() });
+  return { ...result, template: getProjectInstructionTemplate() };
+}
+
+// 校验目标仓库属于已知项目空间后再写入缺失指令，避免渲染进程写入任意路径。
+// 输入：repositoryPath 仓库根目录；输出：写入结果或错误信息。
+async function initializeProjectInstruction(repositoryPath) {
+  if (typeof repositoryPath !== 'string' || !repositoryPath.trim()) {
+    return { ok: false, message: '仓库路径无效。', files: [] };
+  }
+  const listed = await listProjectInstructionRepositories(getSpacesDirectory());
+  if (!listed.ok) return { ok: false, message: listed.message, files: [] };
+  const requestedKey = normalizeRepositoryPathKey(repositoryPath);
+  const target = listed.repositories.find((repository) => (
+    normalizeRepositoryPathKey(repository.path) === requestedKey
+  ));
+  if (!target) {
+    return { ok: false, message: '只能初始化项目空间中的仓库。', files: [] };
+  }
+  try {
+    return await initializeRepositoryInstructions(target.path);
+  } catch (error) {
+    return { ok: false, message: error.message || '写入项目指令失败。', files: [] };
+  }
+}
+
 function registerHookOnboardingIpc() {
   ipcMain.handle('hooks:detect', () => detectHookTools());
   ipcMain.handle('hooks:install', (_event, clientIds) => installHooksForTools(clientIds));
   ipcMain.handle('hooks:reinstall', (_event, clientIds) => installHooksForTools(clientIds));
   ipcMain.handle('hooks:dismiss-onboarding', () => dismissHookOnboarding());
+  ipcMain.handle('hooks:project-instructions:scan', () => scanProjectInstructionRepositories());
+  ipcMain.handle(
+    'hooks:project-instructions:initialize',
+    (_event, repositoryPath) => initializeProjectInstruction(repositoryPath),
+  );
 }
 
 module.exports = { registerHookOnboardingIpc };

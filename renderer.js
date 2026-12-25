@@ -189,6 +189,25 @@ const hookSetupStatus = document.getElementById('hook-setup-status');
 const hookSetupInstall = document.getElementById('hook-setup-install');
 const hookSetupReinstall = document.getElementById('hook-setup-reinstall');
 const hookSetupLater = document.getElementById('hook-setup-later');
+const projectInstructionList = document.getElementById('project-instruction-list');
+const projectInstructionEmpty = document.getElementById('project-instruction-empty');
+const projectInstructionStatus = document.getElementById('project-instruction-status');
+const projectInstructionRefresh = document.getElementById('project-instruction-refresh');
+const projectInstructionCopy = document.getElementById('project-instruction-copy');
+const projectInstructionModal = document.getElementById('project-instruction-modal');
+const projectInstructionModalSummary = document.getElementById('project-instruction-modal-summary');
+const projectInstructionModalBody = document.getElementById('project-instruction-modal-body');
+const projectInstructionModalStatus = document.getElementById('project-instruction-modal-status');
+const projectInstructionModalClose = document.getElementById('project-instruction-modal-close');
+const projectInstructionModalCancel = document.getElementById('project-instruction-modal-cancel');
+const projectInstructionModalConfirm = document.getElementById('project-instruction-modal-confirm');
+const projectInstructionOnboardingModal = document.getElementById('project-instruction-onboarding-modal');
+const projectInstructionOnboardingSummary = document.getElementById('project-instruction-onboarding-summary');
+const projectInstructionOnboardingBody = document.getElementById('project-instruction-onboarding-body');
+const projectInstructionOnboardingStatus = document.getElementById('project-instruction-onboarding-status');
+const projectInstructionOnboardingClose = document.getElementById('project-instruction-onboarding-close');
+const projectInstructionOnboardingLater = document.getElementById('project-instruction-onboarding-later');
+const projectInstructionOnboardingConfirm = document.getElementById('project-instruction-onboarding-confirm');
 const settingsModal = document.getElementById('settings-modal');
 const settingsModalClose = document.getElementById('settings-modal-close');
 const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
@@ -383,6 +402,13 @@ let isInstallingHooks = false;
 let hookInstallMode = 'install';
 let hookToastDismissedForSession = false;
 let hookShouldPrompt = false;
+let projectInstructionRepositories = [];
+let projectInstructionTemplate = '';
+let pendingProjectInstruction = null;
+let isLoadingProjectInstructions = false;
+let isInitializingProjectInstruction = false;
+let pendingOnboardingProjectInstructions = [];
+let isInitializingProjectInstructionOnboarding = false;
 let changeRecords = [];
 const pendingChangeViewIds = new Set();
 const locallyViewedRecordIds = new Set();
@@ -7783,12 +7809,401 @@ async function fetchHookTools() {
   return detectedHookTools;
 }
 
+function getProjectInstructionStatusLabel(status) {
+  if (status === 'configured') return tr('已包含指令');
+  if (status === 'missing-file') return tr('未找到 AGENTS.md');
+  if (status === 'missing-instruction') return tr('AGENTS.md 缺少指令');
+  if (status === 'claude-import-only') return tr('CLAUDE.md 未导入');
+  if (status === 'error') return tr('检查失败');
+  return tr('待检测');
+}
+
+function getProjectInstructionActionLabel(action) {
+  if (action === 'create') return tr('创建文件');
+  if (action === 'append') return tr('追加指令区块');
+  if (action === 'append-import') return tr('追加 @AGENTS.md 导入');
+  return tr('写入');
+}
+
+function getProjectInstructionFileHint(action) {
+  if (action === 'create') return tr('将创建该文件并写入以下内容：');
+  if (action === 'append') return tr('将在现有文件末尾追加以下内容，不会覆盖原有内容：');
+  return tr('将在现有 CLAUDE.md 末尾追加以下导入，不会覆盖原有内容：');
+}
+
+// 汇总仓库的检测结果或待写入动作，用来在列表中解释当前状态。
+// 输入：repository 仓库检测结果；输出：面向用户的状态说明文本。
+function getProjectInstructionPlanSummary(repository) {
+  if (!repository.ok) return repository.message || tr('检查项目指令失败。');
+  if (repository.status === 'configured') return tr('AGENTS.md 已包含作者说明指令。');
+  const files = Array.isArray(repository.files) ? repository.files : [];
+  if (files.length === 0) return tr('无需处理。');
+  const separator = activeLanguage === 'en' ? '; ' : '；';
+  return files.map((file) => {
+    if (file.action === 'create') return tr('创建 {0}', [file.relativePath]);
+    if (file.action === 'append') return tr('向 {0} 追加指令区块', [file.relativePath]);
+    if (file.action === 'append-import') return tr('向 {0} 追加 @AGENTS.md 导入', [file.relativePath]);
+    return tr('更新 {0}', [file.relativePath]);
+  }).join(separator);
+}
+
+function showProjectInstructionStatus(message, isError = false) {
+  projectInstructionStatus.textContent = message;
+  projectInstructionStatus.classList.toggle('is-error', isError);
+  projectInstructionStatus.hidden = !message;
+}
+
+function showProjectInstructionModalStatus(message, isError = false) {
+  projectInstructionModalStatus.textContent = message;
+  projectInstructionModalStatus.classList.toggle('is-error', isError);
+  projectInstructionModalStatus.hidden = !message;
+}
+
+// 创建单个项目仓库的指令检测行，展示路径、状态说明和按需出现的初始化按钮。
+// 输入：repository 仓库检测结果、options.showAction 是否显示行内操作按钮；输出：列表行元素。
+function createProjectInstructionRow(repository, options = {}) {
+  const { showAction = true } = options;
+  const row = document.createElement('div');
+  row.className = `project-instruction-row${repository.ok ? '' : ' is-error'}`;
+
+  const copy = document.createElement('div');
+  copy.className = 'project-instruction-copy';
+  const title = document.createElement('div');
+  title.className = 'project-instruction-title';
+  const name = document.createElement('strong');
+  name.textContent = repository.name || tr('未命名仓库');
+  const state = document.createElement('span');
+  state.className = `project-instruction-state ${repository.status || 'error'}`;
+  state.textContent = getProjectInstructionStatusLabel(repository.status);
+  title.append(name, state);
+
+  const repoPath = document.createElement('span');
+  repoPath.className = 'project-instruction-path';
+  repoPath.textContent = repository.path || '';
+  const detail = document.createElement('span');
+  detail.className = 'project-instruction-detail';
+  detail.textContent = getProjectInstructionPlanSummary(repository);
+  copy.append(title, repoPath, detail);
+  row.append(copy);
+
+  if (
+    showAction
+    && repository.ok
+    && Array.isArray(repository.files)
+    && repository.files.length > 0
+  ) {
+    const actionButton = document.createElement('button');
+    actionButton.type = 'button';
+    actionButton.className = 'hook-setup-reinstall project-instruction-action';
+    actionButton.textContent = tr(
+      repository.status === 'claude-import-only' ? '同步 CLAUDE.md' : '初始化指令',
+    );
+    actionButton.addEventListener('click', () => openProjectInstructionModal(repository));
+    row.append(actionButton);
+  }
+  return row;
+}
+
+function renderProjectInstructionList() {
+  projectInstructionList.replaceChildren(
+    ...projectInstructionRepositories.map((repository) => createProjectInstructionRow(repository)),
+  );
+  projectInstructionEmpty.hidden = projectInstructionRepositories.length > 0;
+}
+
+function setProjectInstructionModalBusy(busy) {
+  projectInstructionModalConfirm.disabled = busy;
+  projectInstructionModalConfirm.textContent = busy ? tr('正在写入…') : tr('确认写入');
+  projectInstructionModalClose.disabled = busy;
+  projectInstructionModalCancel.disabled = busy;
+}
+
+// 打开写入前确认弹窗，逐文件展示目标路径、动作和将要追加的完整内容。
+// 输入：repository 待初始化的仓库检测结果；输出：无。
+function openProjectInstructionModal(repository) {
+  if (!repository?.ok || !Array.isArray(repository.files) || repository.files.length === 0) return;
+  pendingProjectInstruction = repository;
+  showProjectInstructionModalStatus('');
+  projectInstructionModalSummary.textContent = tr('将为仓库“{0}”写入以下文件：', [
+    repository.name || repository.path,
+  ]);
+
+  const pathLine = document.createElement('p');
+  pathLine.className = 'project-instruction-modal-path';
+  pathLine.textContent = repository.path;
+  const fileNodes = repository.files.map((file) => {
+    const section = document.createElement('section');
+    section.className = 'project-instruction-file';
+    const head = document.createElement('header');
+    head.className = 'project-instruction-file-head';
+    const relativePath = document.createElement('strong');
+    relativePath.textContent = file.relativePath;
+    const action = document.createElement('span');
+    action.className = 'project-instruction-file-action';
+    action.textContent = getProjectInstructionActionLabel(file.action);
+    head.append(relativePath, action);
+    const hint = document.createElement('p');
+    hint.className = 'project-instruction-file-hint';
+    hint.textContent = getProjectInstructionFileHint(file.action);
+    const preview = document.createElement('pre');
+    preview.className = 'project-instruction-preview';
+    preview.textContent = file.previewContent;
+    section.append(head, hint, preview);
+    return section;
+  });
+  projectInstructionModalBody.replaceChildren(pathLine, ...fileNodes);
+  setProjectInstructionModalBusy(false);
+  projectInstructionModal.hidden = false;
+  projectInstructionModalConfirm.focus();
+}
+
+function closeProjectInstructionModal(force = false) {
+  if (isInitializingProjectInstruction && !force) return;
+  pendingProjectInstruction = null;
+  projectInstructionModal.hidden = true;
+  projectInstructionModalBody.replaceChildren();
+  showProjectInstructionModalStatus('');
+}
+
+function showProjectInstructionOnboardingStatus(message, isError = false) {
+  projectInstructionOnboardingStatus.textContent = message;
+  projectInstructionOnboardingStatus.classList.toggle('is-error', isError);
+  projectInstructionOnboardingStatus.hidden = !message;
+}
+
+function setProjectInstructionOnboardingBusy(busy) {
+  projectInstructionOnboardingConfirm.disabled = busy;
+  projectInstructionOnboardingConfirm.textContent = busy
+    ? tr('正在初始化…')
+    : tr('初始化 {0} 个仓库', [pendingOnboardingProjectInstructions.length]);
+  projectInstructionOnboardingLater.disabled = busy;
+  projectInstructionOnboardingClose.disabled = busy;
+}
+
+// 渲染新空间创建后的项目指令待初始化列表，并按需展示统一的指令内容预览。
+// 输入：repositories 需要初始化的仓库检测结果；输出：无。
+function renderProjectInstructionOnboardingBody(repositories) {
+  const note = document.createElement('p');
+  note.className = 'project-instruction-note';
+  note.textContent = tr(
+    '初始化只会创建或向 AGENTS.md 追加受管指令区块；已有 CLAUDE.md 时补充 @AGENTS.md 导入，不会覆盖原有内容。',
+  );
+  const rows = repositories.map((repository) => (
+    createProjectInstructionRow(repository, { showAction: false })
+  ));
+  const children = [note, ...rows];
+  const hasInstructionWrites = repositories.some((repository) => (
+    Array.isArray(repository.files)
+    && repository.files.some((file) => file.action !== 'append-import')
+  ));
+  if (hasInstructionWrites && projectInstructionTemplate) {
+    const details = document.createElement('details');
+    details.className = 'project-instruction-onboarding-preview';
+    const summary = document.createElement('summary');
+    summary.textContent = tr('查看将要写入的指令内容');
+    const preview = document.createElement('pre');
+    preview.className = 'project-instruction-preview';
+    preview.textContent = projectInstructionTemplate;
+    details.append(summary, preview);
+    children.push(details);
+  }
+  projectInstructionOnboardingBody.replaceChildren(...children);
+}
+
+function openProjectInstructionOnboarding(repositories) {
+  if (!Array.isArray(repositories) || repositories.length === 0) return;
+  pendingOnboardingProjectInstructions = repositories;
+  showProjectInstructionOnboardingStatus('');
+  projectInstructionOnboardingSummary.textContent = tr(
+    '检测到 {0} 个新仓库尚未配置作者说明指令。',
+    [repositories.length],
+  );
+  renderProjectInstructionOnboardingBody(repositories);
+  projectInstructionOnboardingLater.textContent = tr('稍后处理');
+  projectInstructionOnboardingLater.hidden = false;
+  projectInstructionOnboardingConfirm.hidden = false;
+  setProjectInstructionOnboardingBusy(false);
+  projectInstructionOnboardingModal.hidden = false;
+  projectInstructionOnboardingConfirm.focus();
+}
+
+function closeProjectInstructionOnboarding(force = false) {
+  if (isInitializingProjectInstructionOnboarding && !force) return;
+  pendingOnboardingProjectInstructions = [];
+  projectInstructionOnboardingModal.hidden = true;
+  projectInstructionOnboardingBody.replaceChildren();
+  showProjectInstructionOnboardingStatus('');
+}
+
+function showProjectInstructionOnboardingCompleted(count) {
+  showProjectInstructionOnboardingStatus(
+    tr('已初始化 {0} 个仓库的项目指令。', [count]),
+    false,
+  );
+  const hint = document.createElement('p');
+  hint.className = 'project-instruction-note';
+  hint.textContent = tr('请在下一轮编码会话中让 AI 按 AGENTS.md 指令输出作者说明。');
+  projectInstructionOnboardingBody.replaceChildren(hint);
+  projectInstructionOnboardingLater.textContent = tr('关闭');
+  projectInstructionOnboardingLater.hidden = false;
+  projectInstructionOnboardingLater.disabled = false;
+  projectInstructionOnboardingConfirm.hidden = true;
+  projectInstructionOnboardingClose.disabled = false;
+}
+
+// 逐个初始化新空间创建时待处理的仓库，并反馈全部成功、部分失败或失败信息。
+// 输入：无；输出：初始化完成后的 Promise。
+async function confirmProjectInstructionOnboarding() {
+  if (
+    isInitializingProjectInstructionOnboarding
+    || pendingOnboardingProjectInstructions.length === 0
+  ) {
+    return;
+  }
+  const targets = [...pendingOnboardingProjectInstructions];
+  isInitializingProjectInstructionOnboarding = true;
+  showProjectInstructionOnboardingStatus('');
+  setProjectInstructionOnboardingBusy(true);
+  const succeeded = [];
+  const failed = [];
+  for (const repository of targets) {
+    try {
+      const result = await window.whyWeave.initializeProjectInstruction(repository.path);
+      if (result?.ok) succeeded.push(repository);
+      else failed.push({ repository, message: result?.message || tr('写入项目指令失败，请重试。') });
+    } catch (error) {
+      failed.push({ repository, message: error?.message || tr('写入项目指令失败，请重试。') });
+    }
+  }
+  isInitializingProjectInstructionOnboarding = false;
+  if (failed.length === 0) {
+    pendingOnboardingProjectInstructions = [];
+    showProjectInstructionOnboardingCompleted(succeeded.length);
+    return;
+  }
+  pendingOnboardingProjectInstructions = failed.map((item) => item.repository);
+  projectInstructionOnboardingSummary.textContent = tr('以下新仓库初始化失败，请重试：');
+  renderProjectInstructionOnboardingBody(pendingOnboardingProjectInstructions);
+  const separator = activeLanguage === 'en' ? ', ' : '、';
+  const details = failed
+    .map((item) => `${item.repository.name}: ${item.message}`)
+    .join(separator);
+  const message = succeeded.length > 0
+    ? tr('已初始化 {0} 个仓库，以下仓库初始化失败：{1}', [succeeded.length, details])
+    : tr('以下仓库初始化失败：{0}', [details]);
+  showProjectInstructionOnboardingStatus(message, true);
+  setProjectInstructionOnboardingBusy(false);
+}
+
+// 项目空间创建完成后检测新加入仓库的 AGENTS.md / CLAUDE.md，缺失作者说明指令时弹出引导。
+// 输入：space 新建项目空间对象；输出：检测完成后的 Promise。
+async function maybeShowProjectInstructionOnboarding(space) {
+  const repositories = Array.isArray(space?.repositories) ? space.repositories : [];
+  if (repositories.length === 0) return;
+  try {
+    const result = await window.whyWeave.scanProjectInstructions();
+    if (!result?.ok) return;
+    if (typeof result.template === 'string') projectInstructionTemplate = result.template;
+    const keys = new Set(
+      repositories
+        .filter((repository) => typeof repository?.path === 'string')
+        .map((repository) => getRepositoryKey(repository.path)),
+    );
+    const pending = (Array.isArray(result.repositories) ? result.repositories : []).filter((repository) => (
+      typeof repository?.path === 'string'
+      && keys.has(getRepositoryKey(repository.path))
+      && repository.ok
+      && Array.isArray(repository.files)
+      && repository.files.length > 0
+    ));
+    if (pending.length > 0) openProjectInstructionOnboarding(pending);
+  } catch {
+    // 初始化引导失败不阻塞项目空间创建和打开。
+  }
+}
+
+// 重新扫描项目空间仓库，刷新指令检测列表并保存可供复制的指令模板。
+// 输入：无；输出：扫描完成后的 Promise。
+async function loadProjectInstructions() {
+  if (isLoadingProjectInstructions) return;
+  isLoadingProjectInstructions = true;
+  projectInstructionRefresh.disabled = true;
+  projectInstructionCopy.disabled = true;
+  showProjectInstructionStatus('');
+  try {
+    const result = await window.whyWeave.scanProjectInstructions();
+    if (!result?.ok) {
+      projectInstructionRepositories = [];
+      projectInstructionTemplate = '';
+      renderProjectInstructionList();
+      showProjectInstructionStatus(result?.message || tr('无法扫描项目空间。'), true);
+      return;
+    }
+    projectInstructionRepositories = Array.isArray(result.repositories) ? result.repositories : [];
+    projectInstructionTemplate = typeof result.template === 'string' ? result.template : '';
+    renderProjectInstructionList();
+  } catch {
+    showProjectInstructionStatus(tr('检测项目指令时发生错误，请重试。'), true);
+  } finally {
+    isLoadingProjectInstructions = false;
+    projectInstructionRefresh.disabled = false;
+    projectInstructionCopy.disabled = !projectInstructionTemplate;
+  }
+}
+
+async function copyProjectInstructionTemplate() {
+  if (!projectInstructionTemplate) {
+    showProjectInstructionStatus(tr('尚未获取项目指令模板，请先刷新检测。'), true);
+    return;
+  }
+  try {
+    const result = await window.whyWeave.copyText(projectInstructionTemplate);
+    if (!result?.ok) throw new Error(result?.message || '');
+    showProjectInstructionStatus(tr('已复制作者说明指令模板。'), false);
+  } catch {
+    showProjectInstructionStatus(tr('复制失败，请重试。'), true);
+  }
+}
+
+// 在用户确认后写入缺失的指令区块或 CLAUDE.md 导入，完成后刷新检测状态。
+// 输入：无；输出：写入完成后的 Promise。
+async function confirmProjectInstructionInitialization() {
+  if (isInitializingProjectInstruction || !pendingProjectInstruction) return;
+  const target = pendingProjectInstruction;
+  isInitializingProjectInstruction = true;
+  showProjectInstructionModalStatus('');
+  setProjectInstructionModalBusy(true);
+  try {
+    const result = await window.whyWeave.initializeProjectInstruction(target.path);
+    if (!result?.ok) throw new Error(result?.message || tr('写入项目指令失败，请重试。'));
+    const written = Array.isArray(result.files) ? result.files : [];
+    const message = written.length > 0
+      ? tr('已初始化项目指令：{0} 个文件。', [written.length])
+      : tr('项目指令已是最新，无需写入。');
+    isInitializingProjectInstruction = false;
+    setProjectInstructionModalBusy(false);
+    closeProjectInstructionModal(true);
+    await loadProjectInstructions();
+    showProjectInstructionStatus(message, false);
+  } catch (error) {
+    showProjectInstructionModalStatus(
+      error?.message || tr('写入项目指令失败，请重试。'),
+      true,
+    );
+  } finally {
+    if (isInitializingProjectInstruction) {
+      isInitializingProjectInstruction = false;
+      setProjectInstructionModalBusy(false);
+    }
+  }
+}
+
 // 加载 Hook 配置面板：重置选择与状态，读取本机工具列表后渲染可安装项。
 async function loadHookSettingsPanel() {
   resetHookToolSelection();
   renderHookToolList();
   showHookSetupStatus('');
-  await fetchHookTools();
+  await Promise.all([fetchHookTools(), loadProjectInstructions()]);
   resetHookToolSelection();
   renderHookToolList();
 }
@@ -8459,6 +8874,7 @@ async function applyHookSelection(reinstall = false) {
         if (added.length > 0) messages.push(`已配置：${added.map((item) => item.name).join('、')}。`);
         if (updated.length > 0) messages.push(`已更新现有配置：${updated.map((item) => item.name).join('、')}。`);
       }
+      messages.push(tr('如需生成作者说明，请在下方初始化项目指令。'));
     }
     if (failed.length > 0) {
       messages.push(`未完成：${failed.map((item) => `${item.name}（${item.message}）`).join('；')}`);
@@ -8590,7 +9006,8 @@ createSpaceButton.addEventListener('click', async () => {
     resetSpaceForm();
     window.location.hash = '';
     await refreshSpaces();
-    await openSpace(result.space.directoryName);
+    const opened = await openSpace(result.space.directoryName);
+    if (opened) await maybeShowProjectInstructionOnboarding(result.space);
   } catch {
     showSpaceError('创建项目空间时发生错误，请重试。');
   } finally {
@@ -8632,6 +9049,32 @@ settingsNavItems.forEach((item) => {
 hookSetupLater.addEventListener('click', closeSettingsModal);
 hookSetupInstall.addEventListener('click', () => applyHookSelection(false));
 hookSetupReinstall.addEventListener('click', () => applyHookSelection(true));
+projectInstructionRefresh.addEventListener('click', () => {
+  void loadProjectInstructions();
+});
+projectInstructionCopy.addEventListener('click', () => {
+  void copyProjectInstructionTemplate();
+});
+projectInstructionModalClose.addEventListener('click', () => closeProjectInstructionModal());
+projectInstructionModalCancel.addEventListener('click', () => closeProjectInstructionModal());
+projectInstructionModalConfirm.addEventListener('click', () => {
+  void confirmProjectInstructionInitialization();
+});
+projectInstructionModal.addEventListener('click', (event) => {
+  if (event.target === projectInstructionModal) closeProjectInstructionModal();
+});
+projectInstructionOnboardingClose.addEventListener('click', () => {
+  closeProjectInstructionOnboarding();
+});
+projectInstructionOnboardingLater.addEventListener('click', () => {
+  closeProjectInstructionOnboarding();
+});
+projectInstructionOnboardingConfirm.addEventListener('click', () => {
+  void confirmProjectInstructionOnboarding();
+});
+projectInstructionOnboardingModal.addEventListener('click', (event) => {
+  if (event.target === projectInstructionOnboardingModal) closeProjectInstructionOnboarding();
+});
 llmSettingsCancel.addEventListener('click', closeSettingsModal);
 llmProfileSelect.addEventListener('change', () => {
   void switchLlmProfile();

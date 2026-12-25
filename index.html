@@ -386,6 +386,42 @@
                     </button>
                   </div>
                 </footer>
+
+                <section class="project-instruction-section" aria-labelledby="project-instruction-title">
+                  <header class="project-instruction-head">
+                    <div>
+                      <h3 id="project-instruction-title">项目指令初始化</h3>
+                      <p>
+                        作者说明由编码 AI 按仓库中的 AGENTS.md 指令生成。WhyWeave 只会在你确认后写入缺失的指令区块或 CLAUDE.md 导入。
+                      </p>
+                    </div>
+                    <div class="project-instruction-head-actions">
+                      <button
+                        class="hook-setup-reinstall"
+                        id="project-instruction-refresh"
+                        type="button"
+                      >
+                        刷新检测
+                      </button>
+                      <button
+                        class="hook-setup-reinstall"
+                        id="project-instruction-copy"
+                        type="button"
+                        disabled
+                      >
+                        复制指令模板
+                      </button>
+                    </div>
+                  </header>
+                  <p class="project-instruction-note">
+                    基础 Hook 捕获不依赖 AGENTS.md；未初始化的仓库仍会记录会话与改动，只是不会自动生成结构化作者说明。
+                  </p>
+                  <div class="project-instruction-list" id="project-instruction-list"></div>
+                  <p class="hook-setup-empty" id="project-instruction-empty" hidden>
+                    项目空间中还没有仓库，或尚未检测到可用仓库。
+                  </p>
+                  <p class="hook-setup-status" id="project-instruction-status" role="status" hidden></p>
+                </section>
               </section>
 
               <section
@@ -553,6 +589,107 @@
               </section>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section
+        class="project-instruction-modal"
+        id="project-instruction-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-instruction-modal-title"
+        hidden
+      >
+        <div class="project-instruction-dialog" role="document">
+          <header class="project-instruction-dialog-head">
+            <div>
+              <div class="hook-setup-kicker">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                项目指令初始化
+              </div>
+              <h1 id="project-instruction-modal-title">确认写入项目指令</h1>
+              <p id="project-instruction-modal-summary"></p>
+            </div>
+            <button
+              class="modal-close"
+              id="project-instruction-modal-close"
+              type="button"
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </header>
+          <div class="project-instruction-dialog-body" id="project-instruction-modal-body"></div>
+          <p class="hook-setup-status" id="project-instruction-modal-status" role="status" hidden></p>
+          <footer class="project-instruction-dialog-footer">
+            <button
+              class="hook-setup-later"
+              id="project-instruction-modal-cancel"
+              type="button"
+            >
+              取消
+            </button>
+            <button
+              class="hook-setup-install"
+              id="project-instruction-modal-confirm"
+              type="button"
+            >
+              确认写入
+            </button>
+          </footer>
+        </div>
+      </section>
+
+      <section
+        class="project-instruction-modal"
+        id="project-instruction-onboarding-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-instruction-onboarding-title"
+        hidden
+      >
+        <div class="project-instruction-dialog" role="document">
+          <header class="project-instruction-dialog-head">
+            <div>
+              <div class="hook-setup-kicker">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                项目指令初始化
+              </div>
+              <h1 id="project-instruction-onboarding-title">初始化作者说明指令</h1>
+              <p id="project-instruction-onboarding-summary"></p>
+            </div>
+            <button
+              class="modal-close"
+              id="project-instruction-onboarding-close"
+              type="button"
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </header>
+          <div class="project-instruction-dialog-body" id="project-instruction-onboarding-body"></div>
+          <p
+            class="hook-setup-status"
+            id="project-instruction-onboarding-status"
+            role="status"
+            hidden
+          ></p>
+          <footer class="project-instruction-dialog-footer">
+            <button
+              class="hook-setup-later"
+              id="project-instruction-onboarding-later"
+              type="button"
+            >
+              稍后处理
+            </button>
+            <button
+              class="hook-setup-install"
+              id="project-instruction-onboarding-confirm"
+              type="button"
+            >
+              初始化
+            </button>
+          </footer>
         </div>
       </section>
 

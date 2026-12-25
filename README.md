@@ -1,44 +1,107 @@
 # WhyWeave
 
-WhyWeave is a local code-understanding tool for capturing and organizing the context behind code changes. The Electron app currently shows a static first-launch page; the standalone Hook writer captures Codex and Qoder session events for later import.
+[简体中文](README.md) · [English](README.en.md)
 
-## Run the desktop app
+**本地、只读的代码理解工作台。**
+
+WhyWeave 把本地代码仓库、AI 编码会话和改动意图放在同一个项目空间里，帮助开发者理解代码“为什么这样写”，以及一次改动基于什么上下文发生。
+
+它不是 Codex、Claude Code、Qoder 这类 AI 编程工具的替代品，也不是代码审核工具：WhyWeave 不负责生成代码、修改代码或给代码评审打分，而是负责**阅读、关联和解释**。
+
+[Quick Start](docs/quick-start.md) · [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md) · [English Hook guide](docs/hook-extension-guide.md)
+
+## WhyWeave 是什么
+
+- **代码阅读器**：以只读方式浏览本地仓库，支持多标签、分屏、Markdown 预览、工作区内容搜索。
+- **静态代码索引**：为 JavaScript、Java、Python 建立声明与引用关系，展示引用计数并支持声明与引用之间跳转。
+- **AI 改动意图捕获**：通过 Hook 记录 Qoder、Codex 会话中的用户输入、最后回复和改动时工作区快照，解析并展示可确认的作者说明。
+- **变更理解**：把 AI 自述、改动时 diff、项目资料和可选的第三方模型推断放在一起，帮助理解一次改动的来龙去脉。
+- **多仓库项目空间**：把同一产品的多个本地仓库组织在一个空间里浏览、搜索和切换。
+- **内嵌终端**：在项目仓库根目录打开终端，用快捷命令启动 AI 编码命令行工具。
+- **本地优先**：项目空间、索引、Hook 采集数据、快照和确认记录默认保存在本机；只有你主动配置并触发模型调用时，相关材料才会发送到你配置的 OpenAI 兼容接口。
+
+## 不是什么
+
+| 工具类型 | 主要目标 | WhyWeave 的区别 |
+| --- | --- | --- |
+| AI 编程工具（Codex、Claude Code、Qoder 等） | 在会话中生成、修改和执行代码 | WhyWeave 不生成也不修改代码；它帮助人理解已有代码和改动上下文 |
+| 代码审核 / PR Review 工具 | 判断缺陷、风格问题和是否可合并 | WhyWeave 不做通过/拒绝结论；它整理意图、证据和代码上下文 |
+| 代码搜索索引 | 找到文件或符号位置 | WhyWeave 把找到的代码与改动原因、会话上下文和项目资料关联起来 |
+
+## 为什么是只读的
+
+WhyWeave 的定位是**代码理解工具**，不是编程工具。只读设计不是能力缺失，而是边界：
+
+- **避免误改**：阅读、定位、查看引用和历史快照不会意外修改工作区，开发者可以放心把它当作理解代码的入口。
+- **不改写证据**：变更理解依赖改动发生时捕获的 Git 快照和会话记录。如果阅读器本身也能编辑，理解对象和证据容易混在一起。
+- **把“改代码”留给专业工具**：需要修改代码时，可以在 WhyWeave 的内嵌终端里启动 Qoder、Codex 等命令行工具；WhyWeave 负责理解，AI 编码工具负责执行。
+
+## 当前如何支持 AI coding
+
+目前 WhyWeave 对 AI coding 的支持方式是**内嵌终端 + 终端快捷命令**：在项目空间中打开终端，配置并点击快捷命令，在仓库根目录启动 Qoder、Codex 或其他命令行工具。WhyWeave 不替代这些工具，也不拦截它们的编辑行为。
+
+后续可能考虑集成某个 AI coding 工具的 SDK，以提供更深的会话与上下文协作；当前版本尚未实现 SDK 集成。
+
+## 当前能力
+
+### 项目空间与阅读器
+
+- 创建项目空间时选择一个或多个本地 Git 仓库。
+- 只读代码阅读器支持文件树、标签页、向右分屏、Markdown 预览与源码切换。
+- 工作区搜索支持按文件路径和文件内容检索，并跳转到阅读器位置。
+- 支持浅色、深色、跟随系统主题，以及简体中文 / English 界面语言。
+
+### 静态代码索引
+
+- 本地 Tree-sitter 索引，首批支持 JavaScript、Java、Python。
+- 声明行展示已解析引用计数，可查看引用列表并跳转；引用按已解析、可能候选、未解析和不支持分组。
+- 后台建立增量索引，不阻塞项目空间创建和文件阅读；索引缓存有容量与闲置清理策略。
+- 索引数据保存在本机用户数据目录的 `code-index/v1/`，不保存完整源码，不跨仓库解析关系。
+
+详细设计与限制见 [Tree-sitter 代码索引设计](docs/tree-sitter-code-index-design.md)。
+
+### Hook 与变更理解
+
+- 通过独立命令行程序 `whyweave-hook` 接入 **Qoder** 和 **Codex**。
+- 采集 `SessionStart`、`UserPromptSubmit`、`Stop` 三个标准化生命周期事件。
+- 在事件发生时捕获工作区相对 HEAD 的 Git 快照，记录变更文件、未跟踪文件和排除项。
+- 只保存白名单字段，不保存完整转录、工具调用、环境变量或凭据；快照排除 `.git`、依赖/构建目录、疑似密钥文件、二进制文件和大文件。
+- 从 AI 最后回复中解析 `### WhyWeave 作者说明`，展示作者自述、决策与代码位置，并支持开发者确认。
+- 在 **设置 → Hook 配置** 中检测项目空间仓库的 `AGENTS.md` / `CLAUDE.md`，经用户预览确认后初始化缺失的作者说明指令区块或补充 `@AGENTS.md` 导入，也支持复制模板手动添加；基础 Hook 捕获不依赖该指令。
+- 配置 OpenAI 兼容模型后，可生成两类可核验的代码意图推断：记录详情中的“代码意图推断”基于捕获的用户输入、最后回复和改动时快照 diff（支持合并关联变更）；“变更理解 → 推断”页签中的分支意图推断基于当前分支相对基线 / merge-base 的 diff、项目资料和 Hook 记录等证据。推断与作者自述始终分开标注来源。
+
+Hook 安装与配置见 [Codex Hook 指南](docs/install-codex-hook.md)、[Qoder Hook 指南](docs/install-qoder-hook.md)，扩展新工具见 [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md)。
+
+### 项目资料与项目变更
+
+- 项目资料支持在本机项目空间中保存 Markdown 需求或方案，作为分支意图推断的文档证据。
+- 项目变更页按仓库选择目标本地分支，逐文件对比当前分支与目标本地分支的已提交内容，左侧为当前分支文件，右侧为目标分支文件。
+
+## 快速开始
+
+从源码启动只需两步：
 
 ```sh
 npm install
 npm start
 ```
 
-首次启动默认窗口为 1280 × 820，并会记住上次窗口的位置、尺寸和最大化状态；显示区域较小时会自动缩小，无法恢复旧状态时回到默认尺寸。
+启动后创建项目空间、选择仓库，即可开始只读阅读。完整操作步骤（包含 Hook 安装、内嵌终端启动 AI coding 命令行、模型配置与常见问题）见 [Quick Start](docs/quick-start.md)。
 
-## 代码引用与依赖索引
+## 开发与验证
 
-阅读器内置本地静态代码索引，首批支持 JavaScript、Java 与 Python。项目加入项目空间后会在后台自动建立索引，不阻塞空间创建与使用；打开尚未索引的仓库也会自动补建。阅读器在类/方法/函数声明行末尾显示已解析引用计数；点击引用数或右键声明「查找引用」会弹出引用列表并支持跳转到引用位置。引用按已解析、可能候选、未解析与不支持分组展示，只有 `resolved` 计入精确计数。
-
-索引数据保存在 `<userData>/code-index/v1/`：目录库 `catalog.sqlite` 记录仓库缓存元数据，每个仓库单独使用 `repositories/<repo_id>/index.sqlite`，不保存完整源码，也不跨仓库解析关系。索引建立后默认监听文件变化并在防抖窗口内增量重解析变化文件、同仓库重新绑定；重新打开仓库时会校验文件哈希补齐监听遗漏。可随时取消索引任务，截断、失败或未支持语言会在面板显示原因，阅读文件不依赖索引完成。
-
-默认资源与缓存策略：
-
-- 索引缓存总预算 512 MB；超过预算按最近访问时间淘汰最久未使用的非活动仓库索引。
-- 闲置 30 天的仓库索引可被清理；当前打开、正在索引或有未完成任务（含活跃 Worker 租约）的仓库不参与淘汰。
-- 单文件参与索引的大小上限 1 MB，扫描文件数上限 20,000；超出时标记截断并保留旧索引行。
-- Parser Worker 按仓库复用，空闲 5 分钟后回收；文件监听去抖 200 ms，非递归监听平台每 5 秒做一次快照校验，主进程每 10 分钟触发一次缓存清理检查。
-- 淘汰前会先停止该仓库的监听与 Worker、执行 SQLite `wal_checkpoint(TRUNCATE)` 并关闭连接，再删除索引及 `-wal`/`-shm` sidecar；再次访问已淘汰仓库会自动重建索引并在面板显示进度。
-
-开发与验证命令：
+环境要求：Node.js、npm、Git；构建 Hook 可执行文件另需在 `hook/` 下安装依赖。
 
 ```sh
-npm run grammars:prepare   # 生成/校验 assets/tree-sitter 与 grammar-manifest.json
+npm install                # 安装根依赖
+npm start                  # 构建工作区并启动 Electron
 npm test                   # node:test 自动化测试
-npm start                  # 开发模式启动 Electron
-npm run package:dir        # 构建未打包应用目录（含 Hook sidecar 与索引资源）
+npm run grammars:prepare   # 生成/校验 tree-sitter 语法资源
+npm run package:dir        # 构建未打包应用目录（含 Hook sidecar）
+npm run package            # 构建当前平台可分发产物
 ```
 
-已知限制：静态解析不推断反射、依赖注入或运行时动态分发；接口调用保留接口方法作为目标；跨仓库 import/调用不解析；非递归监听平台依赖周期快照校验，重开空间时的哈希校验作为兜底；全仓重新绑定为首版实现，超大仓库的重绑定耗时仍可能较高；删除项目空间时不直接删除仓库缓存，由 LRU/闲置清理回收。
-
-## Build the standalone Hook writer
-
-The Hook writer is maintained in this repository and runs as a separate process. Packaging builds its standalone executable and places it under the Electron app's `resources/whyweave-hook/` directory, outside `app.asar`.
+Hook writer 独立维护在 `hook/`：
 
 ```sh
 npm install --prefix hook
@@ -46,35 +109,38 @@ npm run hook:build
 npm run hook:package
 ```
 
-To build a packaged Electron app with the Hook sidecar included, run `npm run package` after root dependencies are installed. `npm run package:dir` creates an unpacked app directory for inspection. Both commands build a host-platform Hook executable first. The sidecar requires Git at runtime for repository snapshots. See the [Hook writer guide](hook/README.md) or its [Chinese version](hook/README.zh-CN.md) for Codex/Qoder configuration and capture details.
+Hook 运行时需要系统中有 Git 来采集仓库状态；打包后会作为独立可执行文件放在 `resources/whyweave-hook/`。详见 [hook/README.zh-CN.md](hook/README.zh-CN.md)。
 
-## Package for each platform
+## 当前尚未完成、后续可能做的能力
 
-The platform scripts build a matching Hook sidecar into `dist/hook/<platform>-<arch>/` and invoke `electron-builder` with a generated config that points `extraResources` at that directory, so `hook/release` is left untouched. Artifacts are written to `dist/electron`.
+以下能力**当前版本尚未实现**，属于可能演进方向，不代表已承诺的交付时间：
 
-Use the root wrapper scripts, which forward all arguments to `scripts/package-platform.js`:
+- **代码地图**：以更结构化的视图展示模块、依赖和理解路径。
+- **变更影响分析**：基于代码关系分析一次改动可能影响哪些调用方和功能。
+- **AI 改动意图时间线与审阅**：在现有捕获记录基础上提供跨会话的时间线和审阅流程。
+- **任务导向的代码阅读路径**：围绕具体任务或问题组织阅读顺序，而不是只给搜索结果。
+- **给 AI 工具的上下文包**：把代码、改动意图和项目资料整理成可交给外部 AI 工具的上下文。
+- **文档 / 设计约束与代码漂移检查**：对照需求、设计文档和实现，提示已经偏离约束的代码。
+- **AI coding SDK 集成**：当前通过内嵌终端运行 AI coding 命令行，未来可能考虑集成某个工具 SDK。
 
-```sh
-# macOS/Linux
-./package.sh --platform mac --arch arm64
-./package.sh --platform win --arch x64 --dir
-```
+## 已知限制
 
-```bat
-rem Windows
-package.bat --platform win --arch x64
-package.bat --platform mac --arch arm64
-```
+- 静态代码索引首批只覆盖 JavaScript、Java、Python；不推断反射、依赖注入或运行时动态分发；跨仓库 import / 调用不解析。
+- Hook 当前只支持 Qoder 和 Codex。其他工具是否容易扩展取决于其是否提供命令 Hook、JSON stdin、可配置生命周期事件和稳定的会话标识，详见扩展手册中的接入评估。
+- 变更 diff 来自改动发生时捕获的快照，不代表当前最新工作区。
+- 代码意图推断需要用户自行配置 OpenAI 兼容模型，且推断是 AI 生成的解释，不能替代开发者确认。
+- 项目没有要求登录或云端账户；不配置模型时，WhyWeave 仍可作为本地阅读器、索引器和 Hook 记录查看器使用。
 
-The npm shortcuts remain available:
+## 隐私说明
 
-```sh
-npm run package:mac          # macOS, current host architecture
-npm run package:mac:arm64
-npm run package:mac:x64
-npm run package:win          # Windows x64 (NSIS installer)
-npm run package:linux        # Linux x64 (AppImage)
-npm run package:win -- --dir # unpacked app directory for quick verification
-```
+- 项目空间配置、代码索引、Hook 采集记录、快照、作者说明确认记录和项目资料保存在本机。
+- Hook 只持久化事件白名单字段；诊断记录不包含 prompt、回复或源码。
+- 若配置了外部模型并主动触发生成或推断，对应请求会发送到该模型接口；请按所在组织的安全要求选择模型服务。
+- 不得在仓库中提交凭据、token 或本机相关的密钥。
 
-Root and Hook dependencies should already be installed (`npm install` and `npm install --prefix hook`); missing Hook dependencies are installed automatically before building. Cross-platform packaging downloads the target Electron distribution and pkg base binaries on first use. Building macOS artifacts requires macOS, building the Windows installer on macOS/Linux may require Wine, and building Linux AppImage on non-Linux hosts may require additional cross-build tooling.
+## 贡献
+
+- 提交前运行 `npm test`；涉及 Hook 的改动至少运行 `npm run hook:build`，并按扩展手册完成手动验证。
+- 提交信息使用简短祈使句。
+- 新增 AI 编程工具 Hook 支持前，请先阅读 [Hook 扩展实现手册](docs/hook-extension-guide.zh-CN.md)，保持适配器层与存储/快照层边界。
+- 提交前运行 `git status --short`，确认未包含构建产物、采集数据、凭据或本机配置。
