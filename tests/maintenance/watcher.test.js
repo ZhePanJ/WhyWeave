@@ -8,9 +8,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { RepositoryWatcher } = require('../../code-index/maintenance/watcher');
 
-function createWorkspace(t) {
+/**
+ * 创建监听测试临时仓库，并返回目录清理函数供测试在停止监听后释放目录。
+ * 输入：无；输出：仓库根路径与清理函数。
+ */
+function createWorkspace() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-watcher-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'ignored'), { recursive: true });
@@ -20,7 +23,12 @@ function createWorkspace(t) {
   fs.writeFileSync(path.join(repo, 'src', 'gone.js'), 'function gone() { return 2; }\n');
   fs.writeFileSync(path.join(repo, 'ignored', 'x.js'), 'function x() { return 3; }\n');
   fs.writeFileSync(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'function pkg() {}\n');
-  return repo;
+  return {
+    repo,
+    cleanup() {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    },
+  };
 }
 
 function createRecorder() {
@@ -52,7 +60,7 @@ function waitFor(predicate, timeoutMs = 1500) {
 }
 
 test('监听器去抖合并变化并按已知索引分类新增、修改与删除，忽略路径不入队', async (t) => {
-  const repo = createWorkspace(t);
+  const { repo, cleanup } = createWorkspace();
   const recorder = createRecorder();
   const watcher = new RepositoryWatcher({
     rootDir: repo,
@@ -61,7 +69,13 @@ test('监听器去抖合并变化并按已知索引分类新增、修改与删�
     listIndexedFiles: async () => ['src/a.js', 'src/gone.js'],
     onChange: recorder.onChange,
   });
-  t.after(() => watcher.stop());
+  t.after(() => {
+    try {
+      watcher.stop();
+    } finally {
+      cleanup();
+    }
+  });
   await watcher.start();
   assert.equal(watcher.mode, 'polling');
   assert.equal(watcher.isActive(), true);
@@ -94,7 +108,7 @@ test('监听器去抖合并变化并按已知索引分类新增、修改与删�
 });
 
 test('非递归平台使用周期快照校验发现变化，停止后释放轮询与队列', async (t) => {
-  const repo = createWorkspace(t);
+  const { repo, cleanup } = createWorkspace();
   const recorder = createRecorder();
   const watcher = new RepositoryWatcher({
     rootDir: repo,
@@ -104,7 +118,13 @@ test('非递归平台使用周期快照校验发现变化，停止后释放轮�
     listIndexedFiles: async () => ['src/a.js', 'src/gone.js'],
     onChange: recorder.onChange,
   });
-  t.after(() => watcher.stop());
+  t.after(() => {
+    try {
+      watcher.stop();
+    } finally {
+      cleanup();
+    }
+  });
   await watcher.start();
 
   fs.writeFileSync(path.join(repo, 'src', 'a.js'), 'function a() { return 20; }\n');

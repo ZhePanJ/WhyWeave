@@ -20,12 +20,19 @@ const {
 } = require('../../code-index/store/catalog');
 const { closeDatabase } = require('../../code-index/store/repository');
 
+// 创建淘汰测试工作区，并在测试结束时先关闭目录库再删除临时目录。
+// 输入：测试上下文；输出：临时目录、索引根目录与目录库连接。
 function createWorkspace(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-eviction-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const baseDir = path.join(dir, 'index-root');
   const catalogDb = openCatalog(baseDir);
-  t.after(() => closeDatabase(catalogDb));
+  t.after(() => {
+    try {
+      closeDatabase(catalogDb);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
   return { dir, baseDir, catalogDb };
 }
 

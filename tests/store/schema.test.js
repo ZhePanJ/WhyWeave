@@ -16,10 +16,27 @@ const {
   updateIndexState,
 } = require('../../code-index/store/repository');
 
-function createTempDbPath(t) {
+// 创建临时数据库目录，调用方负责在关闭连接后移除目录。
+// 输入：无；输出：临时目录与测试数据库路径。
+function createTempDbPath() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-store-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return path.join(dir, 'repositories', 'repo1', 'index.sqlite');
+  return { dir, dbPath: path.join(dir, 'repositories', 'repo1', 'index.sqlite') };
+}
+
+// 关闭数据库连接后再删除临时目录，避免 Windows 上因文件占用删除失败。
+// 输入：数据库连接与临时目录；输出：无。
+function cleanupDatabaseDir(db, dir) {
+  try {
+    closeDatabase(db);
+  } finally {
+    removeTempDir(dir);
+  }
+}
+
+// 删除临时目录，并在 Windows 文件句柄短暂占用时重试。
+// 输入：临时目录路径；输出：无。
+function removeTempDir(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 function insertSampleFacts(db) {
@@ -59,9 +76,9 @@ function insertSampleFacts(db) {
 }
 
 test('openRepositoryDatabase 创建全部表并设置版本 3', (t) => {
-  const dbPath = createTempDbPath(t);
+  const { dir, dbPath } = createTempDbPath();
   const db = openRepositoryDatabase(dbPath);
-  t.after(() => closeDatabase(db));
+  t.after(() => cleanupDatabaseDir(db, dir));
   assert.equal(getSchemaVersion(db), 3);
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -93,13 +110,24 @@ test('openRepositoryDatabase 创建全部表并设置版本 3', (t) => {
 });
 
 test('重复打开同库保持幂等且唯一约束生效', (t) => {
-  const dbPath = createTempDbPath(t);
+  const { dir, dbPath } = createTempDbPath();
   const first = openRepositoryDatabase(dbPath);
+  let openDb = first;
+  t.after(() => {
+    try {
+      if (openDb) {
+        closeDatabase(openDb);
+      }
+    } finally {
+      removeTempDir(dir);
+    }
+  });
   const { fileId } = inTransaction(first, () => insertSampleFactsOutsideTransaction(first));
   assert.ok(fileId > 0);
   closeDatabase(first);
+  openDb = null;
   const second = openRepositoryDatabase(dbPath);
-  t.after(() => closeDatabase(second));
+  openDb = second;
   assert.equal(second.prepare('SELECT COUNT(*) AS count FROM files').get().count, 1);
   assert.throws(
     () => second.prepare("INSERT INTO files (relative_path) VALUES ('a.js')").run(),
@@ -113,8 +141,9 @@ function insertSampleFactsOutsideTransaction(db) {
 }
 
 test('删除文件级联清理作用域、符号、引用、绑定与候选', (t) => {
-  const db = openRepositoryDatabase(createTempDbPath(t));
-  t.after(() => closeDatabase(db));
+  const { dir, dbPath } = createTempDbPath();
+  const db = openRepositoryDatabase(dbPath);
+  t.after(() => cleanupDatabaseDir(db, dir));
   const { fileId } = insertSampleFacts(db);
   db.prepare('SELECT COUNT(*) FROM reference_bindings').get();
   db.prepare('DELETE FROM files WHERE file_id = ?').run(fileId);
@@ -124,8 +153,9 @@ test('删除文件级联清理作用域、符号、引用、绑定与候选', (t
 });
 
 test('inTransaction 在异常时回滚全部写入', (t) => {
-  const db = openRepositoryDatabase(createTempDbPath(t));
-  t.after(() => closeDatabase(db));
+  const { dir, dbPath } = createTempDbPath();
+  const db = openRepositoryDatabase(dbPath);
+  t.after(() => cleanupDatabaseDir(db, dir));
   assert.throws(() => {
     inTransaction(db, () => {
       db.prepare("INSERT INTO files (relative_path, parse_status) VALUES ('b.js', 'parsed')").run();
@@ -136,8 +166,9 @@ test('inTransaction 在异常时回滚全部写入', (t) => {
 });
 
 test('index_state 可读取并局部更新字段', (t) => {
-  const db = openRepositoryDatabase(createTempDbPath(t));
-  t.after(() => closeDatabase(db));
+  const { dir, dbPath } = createTempDbPath();
+  const db = openRepositoryDatabase(dbPath);
+  t.after(() => cleanupDatabaseDir(db, dir));
   assert.equal(getIndexState(db).syntax_status, 'empty');
   const updated = updateIndexState(db, {
     syntaxStatus: 'partial',
@@ -160,9 +191,14 @@ test('index_state 可读取并局部更新字段', (t) => {
 
 test('applyMigrations 拒绝高于代码支持的 schema 版本', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-migration-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = new DatabaseSync(path.join(dir, 'future.sqlite'));
-  t.after(() => db.close());
+  t.after(() => {
+    try {
+      db.close();
+    } finally {
+      removeTempDir(dir);
+    }
+  });
   db.exec('PRAGMA user_version = 99');
   assert.throws(() => applyMigrations(db, REPOSITORY_MIGRATIONS), /高于当前支持的/);
 });
