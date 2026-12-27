@@ -19,6 +19,7 @@ const {
   addRecentSpaceDirectoryName,
   removeRecentSpaceDirectoryName,
 } = require('./recent-spaces');
+const { normalizeRepositoryDescription } = require('./space-repository-metadata');
 const {
   readLanguageState,
   saveLanguageState,
@@ -79,6 +80,7 @@ const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
 let currentLanguage = 'en';
 let currentThemePreference = 'system';
 let recentSpaceDirectoryNames = [];
+let recentSpaceDisplayNames = new Map();
 let recentSpacesSaveQueue = Promise.resolve();
 
 function getSystemLocales() {
@@ -142,6 +144,9 @@ async function loadRecentSpaces() {
   const available = listing.spaces
     .map((space) => space.directoryName)
     .filter((directoryName) => typeof directoryName === 'string');
+  recentSpaceDisplayNames = new Map(
+    listing.spaces.map((space) => [space.directoryName, space.name]),
+  );
   const availableSet = new Set(available);
   const recentExisting = state.directoryNames.filter((name) => availableSet.has(name));
   const recentSet = new Set(recentExisting);
@@ -362,16 +367,23 @@ function scheduleRepositoryIndexing(repositories) {
   });
 }
 
-async function createProjectSpace(payload) {
-  const validatedName = validateSpaceName(payload?.name);
-  if (validatedName.error) return { ok: false, message: validatedName.error };
-  if (!Array.isArray(payload?.repositories) || payload.repositories.length === 0) {
+// 校验并规范化提交的项目仓库列表，保留已有仓库的添加时间并校验项目说明。
+// 输入：selectedRepositories 提交的仓库数组，existingRepositories 现有仓库列表；输出：{ ok, repositories } 或错误信息。
+async function resolveSpaceRepositories(selectedRepositories, existingRepositories = []) {
+  if (!Array.isArray(selectedRepositories) || selectedRepositories.length === 0) {
     return { ok: false, message: '请至少添加一个本地 Git 仓库。' };
+  }
+
+  const existingByKey = new Map();
+  for (const existing of existingRepositories) {
+    if (typeof existing?.path === 'string') {
+      existingByKey.set(getRepositoryKey(existing.path), existing);
+    }
   }
 
   const repositories = [];
   const repositoryKeys = new Set();
-  for (const selectedRepository of payload.repositories) {
+  for (const selectedRepository of selectedRepositories) {
     if (typeof selectedRepository?.path !== 'string') {
       return { ok: false, message: '仓库信息无效，请重新添加代码仓库。' };
     }
@@ -381,12 +393,21 @@ async function createProjectSpace(payload) {
       if (repositoryKeys.has(repositoryKey)) {
         return { ok: false, message: '同一个代码仓库不能重复添加。' };
       }
+      const existing = existingByKey.get(repositoryKey);
+      const rawDescription = selectedRepository.description === undefined
+        ? existing?.description
+        : selectedRepository.description;
+      const normalizedDescription = normalizeRepositoryDescription(rawDescription);
+      if (!normalizedDescription.ok) return normalizedDescription;
       repositoryKeys.add(repositoryKey);
       repositories.push({
         ...repository,
-        addedAt: typeof selectedRepository.addedAt === 'string'
-          ? selectedRepository.addedAt
-          : new Date().toISOString(),
+        description: normalizedDescription.description,
+        addedAt: typeof existing?.addedAt === 'string'
+          ? existing.addedAt
+          : (typeof selectedRepository.addedAt === 'string'
+            ? selectedRepository.addedAt
+            : new Date().toISOString()),
       });
     } catch (error) {
       return {
@@ -395,17 +416,70 @@ async function createProjectSpace(payload) {
       };
     }
   }
+  return { ok: true, repositories };
+}
+
+// 原子写入项目空间元数据文件：先写临时文件再重命名，失败时清理临时文件。
+// 输入：spaceDirectory 空间目录，metadata 元数据对象；输出：元数据文件路径的 Promise。
+async function writeSpaceMetadataFile(spaceDirectory, metadata) {
+  const metadataPath = path.join(spaceDirectory, SPACE_METADATA_FILE);
+  const temporaryPath = path.join(spaceDirectory, `.${SPACE_METADATA_FILE}.${randomUUID()}.tmp`);
+  try {
+    await fsPromises.writeFile(temporaryPath, `${JSON.stringify(metadata, null, 2)}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+      mode: 0o600,
+    });
+    await fsPromises.rename(temporaryPath, metadataPath);
+    return metadataPath;
+  } catch (error) {
+    await fsPromises.rm(temporaryPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+// 检查空间显示名称是否与其他空间的显示名或目录名冲突，忽略指定空间自身。
+// 输入：name 待检查名称，directoryNameToIgnore 当前空间目录名；输出：是否可用的 Promise。
+async function isSpaceNameAvailable(name, directoryNameToIgnore = null) {
+  const spacesDirectory = getSpacesDirectory();
+  let entries;
+  try {
+    entries = await fsPromises.readdir(spacesDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
+  const needle = name.toLowerCase();
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === directoryNameToIgnore) continue;
+    if (entry.name.toLowerCase() === needle) return false;
+    try {
+      const metadata = await readSpaceMetadata(path.join(spacesDirectory, entry.name));
+      if (metadata.name.toLowerCase() === needle) return false;
+    } catch {
+      // 单个损坏的空间目录不影响名称可用性判断。
+    }
+  }
+  return true;
+}
+
+// 创建项目空间：校验名称与仓库、原子写入元数据并在后台启动仓库索引。
+// 输入：payload { name, repositories }；输出：{ ok, space } 或错误信息。
+async function createProjectSpace(payload) {
+  const validatedName = validateSpaceName(payload?.name);
+  if (validatedName.error) return { ok: false, message: validatedName.error };
+  const resolvedRepositories = await resolveSpaceRepositories(payload?.repositories);
+  if (!resolvedRepositories.ok) return resolvedRepositories;
+  const repositories = resolvedRepositories.repositories;
 
   const spacesDirectory = getSpacesDirectory();
   const spaceDirectory = path.join(spacesDirectory, validatedName.name);
-  const metadataPath = path.join(spaceDirectory, SPACE_METADATA_FILE);
   let createdDirectory = false;
-  let temporaryPath;
+  let metadataPath;
 
   try {
     await fsPromises.mkdir(spacesDirectory, { recursive: true, mode: 0o700 });
-    const existingEntries = await fsPromises.readdir(spacesDirectory);
-    if (existingEntries.some((entry) => entry.toLowerCase() === validatedName.name.toLowerCase())) {
+    if (!(await isSpaceNameAvailable(validatedName.name))) {
       return { ok: false, message: '已经存在同名项目空间，请换一个名称。' };
     }
 
@@ -418,13 +492,7 @@ async function createProjectSpace(payload) {
       createdAt: new Date().toISOString(),
       repositories,
     };
-    temporaryPath = path.join(spaceDirectory, `.${SPACE_METADATA_FILE}.${randomUUID()}.tmp`);
-    await fsPromises.writeFile(temporaryPath, `${JSON.stringify(metadata, null, 2)}\n`, {
-      encoding: 'utf8',
-      flag: 'wx',
-      mode: 0o600,
-    });
-    await fsPromises.rename(temporaryPath, metadataPath);
+    metadataPath = await writeSpaceMetadataFile(spaceDirectory, metadata);
     scheduleRepositoryIndexing(repositories);
 
     return {
@@ -437,13 +505,75 @@ async function createProjectSpace(payload) {
       },
     };
   } catch (error) {
-    if (temporaryPath) await fsPromises.rm(temporaryPath, { force: true }).catch(() => {});
-    if (createdDirectory) await fsPromises.rmdir(spaceDirectory).catch(() => {});
+    if (createdDirectory) await fsPromises.rm(spaceDirectory, { recursive: true, force: true }).catch(() => {});
     if (error.code === 'EEXIST') {
       return { ok: false, message: '已经存在同名项目空间，请换一个名称。' };
     }
     return { ok: false, message: `无法保存项目空间：${error.message}` };
   }
+}
+
+// 更新项目空间显示名称、仓库列表与项目说明，内部目录名保持不变并原子写回元数据。
+// 输入：payload { directoryName, name, repositories }；输出：{ ok, space } 或错误信息。
+async function updateProjectSpace(payload) {
+  const directoryName = payload?.directoryName;
+  if (!isSafeSpaceDirectoryName(directoryName)) {
+    return { ok: false, message: '项目空间名称无效。' };
+  }
+  const spaceDirectory = path.join(getSpacesDirectory(), directoryName);
+  let existing;
+  try {
+    existing = await readSpaceMetadata(spaceDirectory);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: false, message: '项目空间不存在或已被移除。' };
+    return { ok: false, message: `无法读取项目空间：${error.message}` };
+  }
+
+  const validatedName = validateSpaceName(payload?.name);
+  if (validatedName.error) return { ok: false, message: validatedName.error };
+  try {
+    if (!(await isSpaceNameAvailable(validatedName.name, directoryName))) {
+      return { ok: false, message: '已经存在同名项目空间，请换一个名称。' };
+    }
+  } catch (error) {
+    return { ok: false, message: `无法读取项目空间目录：${error.message}` };
+  }
+
+  const resolvedRepositories = await resolveSpaceRepositories(payload?.repositories, existing.repositories);
+  if (!resolvedRepositories.ok) return resolvedRepositories;
+  const repositories = resolvedRepositories.repositories;
+  const existingKeys = new Set(
+    existing.repositories
+      .filter((repository) => typeof repository?.path === 'string')
+      .map((repository) => getRepositoryKey(repository.path)),
+  );
+  const addedRepositories = repositories.filter(
+    (repository) => !existingKeys.has(getRepositoryKey(repository.path)),
+  );
+  const metadata = {
+    version: 1,
+    name: validatedName.name,
+    createdAt: existing.createdAt,
+    repositories,
+  };
+  let metadataPath;
+  try {
+    metadataPath = await writeSpaceMetadataFile(spaceDirectory, metadata);
+  } catch (error) {
+    return { ok: false, message: `无法保存项目空间：${error.message}` };
+  }
+  recentSpaceDisplayNames.set(directoryName, metadata.name);
+  installApplicationMenu();
+  scheduleRepositoryIndexing(addedRepositories);
+  return {
+    ok: true,
+    space: {
+      ...metadata,
+      directory: spaceDirectory,
+      directoryName,
+      metadataPath,
+    },
+  };
 }
 
 async function readSpaceMetadata(spaceDirectory) {
@@ -504,6 +634,10 @@ async function openProjectSpace(directoryName) {
 
   try {
     const space = await readSpaceMetadata(path.join(getSpacesDirectory(), directoryName));
+    if (recentSpaceDisplayNames.get(directoryName) !== space.name) {
+      recentSpaceDisplayNames.set(directoryName, space.name);
+      installApplicationMenu();
+    }
     return { ok: true, space: { ...space, directoryName } };
   } catch (error) {
     return { ok: false, message: `无法打开项目空间：${error.message}` };
@@ -779,6 +913,7 @@ async function removeProjectSpace(event, directoryName, name) {
 
   try {
     await fsPromises.rm(spaceDirectory, { recursive: true, force: false });
+    recentSpaceDisplayNames.delete(directoryName);
     await forgetRecentSpace(directoryName).catch(() => {});
     return { ok: true };
   } catch (error) {
@@ -1140,6 +1275,7 @@ registerTerminalLaunchersIpc({
 
 ipcMain.handle('spaces:pick-repository', pickGitRepository);
 ipcMain.handle('spaces:create', (_event, payload) => createProjectSpace(payload));
+ipcMain.handle('spaces:update', (_event, payload) => updateProjectSpace(payload));
 ipcMain.handle('spaces:list', async () => {
   const result = await listProjectSpaces();
   if (!result.ok) return result;
@@ -1391,7 +1527,7 @@ function buildRecentSpaceMenuItems() {
     return [{ label: mainT('暂无最近打开'), enabled: false }];
   }
   return recentSpaceDirectoryNames.map((directoryName) => ({
-    label: directoryName,
+    label: recentSpaceDisplayNames.get(directoryName) || directoryName,
     click: () => openSpaceInWindow(directoryName),
   }));
 }

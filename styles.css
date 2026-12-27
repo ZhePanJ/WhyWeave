@@ -443,9 +443,17 @@ h1 {
   width: auto;
 }
 
+.space-card-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.space-edit-button,
 .space-remove-button {
   flex: 0 0 auto;
-  padding: 9px 16px;
+  padding: 9px 12px;
   color: var(--text-subtle);
   background: transparent;
   border: 1px solid transparent;
@@ -453,6 +461,14 @@ h1 {
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+}
+
+.space-edit-button:hover,
+.space-edit-button:focus-visible {
+  color: var(--text-accent);
+  background: var(--surface-accent-soft);
+  border-color: var(--border-accent);
+  outline: none;
 }
 
 .space-remove-button:hover,
@@ -463,6 +479,7 @@ h1 {
   outline: none;
 }
 
+.space-edit-button:disabled,
 .space-remove-button:disabled {
   opacity: 0.55;
   cursor: default;
@@ -5582,13 +5599,20 @@ button.workspace-related-record-row:focus-visible {
 
 .repository-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 9px 10px;
   background: var(--surface-raised);
   border: 1px solid var(--border-default);
   border-radius: 6px;
+}
+
+.repository-item-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .repository-details {
@@ -5612,6 +5636,37 @@ button.workspace-related-record-row:focus-visible {
   overflow-wrap: anywhere;
   color: var(--text-muted);
   font-size: 11px;
+}
+
+.repository-description-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.repository-description-label {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.repository-description-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: var(--surface-base);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.repository-description-input:focus {
+  border-color: var(--focus-ring);
+  outline: 2px solid rgba(var(--focus-rgb), 0.15);
 }
 
 .remove-repository-button {
@@ -5673,6 +5728,30 @@ button.workspace-related-record-row:focus-visible {
   margin-top: 16px;
 }
 
+.delete-space-button {
+  min-height: 30px;
+  margin-right: auto;
+  padding: 0 10px;
+  color: var(--text-danger);
+  background: var(--surface-base);
+  border: 1px solid var(--border-danger);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.delete-space-button:hover,
+.delete-space-button:focus-visible {
+  background: var(--surface-danger-soft);
+  outline: none;
+}
+
+.delete-space-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .cancel-button {
   color: var(--text-secondary);
   background: var(--surface-base);
@@ -5708,6 +5787,12 @@ button.workspace-related-record-row:focus-visible {
   border-radius: 8px;
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+.operation-status.is-error {
+  color: var(--text-danger);
+  background: var(--surface-danger-soft);
+  border-color: var(--border-danger);
 }
 
 .settings-modal {

@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('whyWeave', {
   windowsBuildNumber: resolveWindowsBuildNumber(),
   pickRepository: () => ipcRenderer.invoke('spaces:pick-repository'),
   createSpace: (space) => ipcRenderer.invoke('spaces:create', space),
+  updateSpace: (space) => ipcRenderer.invoke('spaces:update', space),
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
   openSpace: (directoryName) => ipcRenderer.invoke('spaces:open', directoryName),
   onOpenSpaceRequest: (callback) => {
