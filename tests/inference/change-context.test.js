@@ -261,6 +261,9 @@ test('stripAuthorNoteText 保留正常正文并移除作者说明块', () => {
   const text = '已完成登录。\n\n### WhyWeave 作者说明\n\n```json\n'
     + '{"schema_version":1,"kind":"whyweave_author_note","goal":"实现登录","implementation_summary":"新增登录"}\n```';
   assert.equal(stripAuthorNoteText(text), '已完成登录。');
+  const englishText = 'Implemented login.\n\n### WhyWeave Author Note\n\n```json\n'
+    + '{"schema_version":1,"kind":"whyweave_author_note","goal":"Implement login","implementation_summary":"Add login"}\n```';
+  assert.equal(stripAuthorNoteText(englishText), 'Implemented login.');
 });
 
 test('没有实际代码证据的实现记录不生成推断', async () => {

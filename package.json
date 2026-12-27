@@ -1,7 +1,7 @@
 {
   "name": "whyweave",
   "productName": "WhyWeave",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "private": true,
   "description": "WhyWeave code change understanding desktop app",
@@ -82,6 +82,7 @@
       "navigation-state.js",
       "reader-watcher.js",
       "recent-spaces.js",
+      "space-repository-metadata.js",
       "theme-bootstrap.js",
       "language.js",
       "i18n.js",

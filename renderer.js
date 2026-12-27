@@ -1,10 +1,16 @@
 const nameInput = document.getElementById('space-name');
+const newSpaceKickerLabel = document.getElementById('new-space-kicker-label');
+const newSpaceTitle = document.getElementById('new-space-title');
+const newSpaceSubtitle = document.getElementById('new-space-subtitle');
+const spaceNameHint = document.getElementById('space-name-hint');
+const spaceFormCard = document.getElementById('space-form-card');
 const repositoryList = document.getElementById('repository-list');
 const repositoryEmpty = document.getElementById('repository-empty');
 const repositoryCount = document.getElementById('repository-count');
 const addRepositoryButton = document.getElementById('add-repository-button');
 const createSpaceButton = document.getElementById('create-space-button');
 const cancelCreateSpace = document.getElementById('cancel-create-space');
+const editSpaceDeleteButton = document.getElementById('edit-space-delete');
 const spaceError = document.getElementById('space-error');
 const operationStatus = document.getElementById('operation-status');
 const welcomeView = document.getElementById('welcome-view');
@@ -179,6 +185,7 @@ const changeRailButton = document.querySelector('.workspace-rail-button[data-wor
 const changeRailBadge = document.getElementById('change-rail-badge');
 const changeStatusSelect = document.getElementById('change-status-select');
 const backToWelcome = document.getElementById('back-to-welcome');
+const manageSpacesButton = document.getElementById('manage-spaces');
 const hookToast = document.getElementById('hook-toast');
 const hookToastOpen = document.getElementById('hook-toast-open');
 const hookToastClose = document.getElementById('hook-toast-close');
@@ -210,6 +217,9 @@ const projectInstructionOnboardingLater = document.getElementById('project-instr
 const projectInstructionOnboardingConfirm = document.getElementById('project-instruction-onboarding-confirm');
 const settingsModal = document.getElementById('settings-modal');
 const settingsModalClose = document.getElementById('settings-modal-close');
+const aboutModal = document.getElementById('about-modal');
+const aboutModalClose = document.getElementById('about-modal-close');
+const aboutVersion = document.getElementById('about-version');
 const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
 const settingsContent = document.querySelector('.settings-content');
 const settingsPanelAi = document.getElementById('settings-panel-ai');
@@ -292,6 +302,9 @@ const repositories = [];
 const RECENT_SPACE_LIMIT = 3;
 let knownSpaces = [];
 let isCreatingSpace = false;
+let editingSpaceDirectoryName = null;
+let editingSpaceOriginalName = '';
+let isRemovingEditedSpace = false;
 let activeSpace = null;
 let activeWorkspaceView = 'reader';
 let navigationState = { version: 1, lastSpaceDirectoryName: null, spaces: {} };
@@ -472,6 +485,14 @@ function showSpaceError(message) {
   spaceError.hidden = !message;
 }
 
+// 更新启动页操作状态提示，并按错误类型切换危险样式。
+// 输入：message 提示文案，isError 是否为错误；输出：无。
+function showOperationStatus(message, isError = false) {
+  operationStatus.textContent = message;
+  operationStatus.classList.toggle('is-error', Boolean(message && isError));
+  operationStatus.hidden = !message;
+}
+
 function getRepositoryName(repositoryPath) {
   return repositoryPath.split(/[\\/]/).filter(Boolean).at(-1) || repositoryPath;
 }
@@ -519,7 +540,8 @@ function describeSpaceRepositories(repositories, preview) {
   ]);
 }
 
-// 生成空间行：首字头像、名称、仓库摘要与相对时间；传入 onRemove 时在卡片旁附加“移除”按钮。
+// 生成空间行：首字头像、名称、仓库摘要与相对时间；传入 onEdit/onRemove 时在卡片旁附加操作按钮。
+// 输入：space 空间对象，options 展示与回调选项；输出：卡片元素或带操作按钮的行元素。
 function createSpaceRow(space, options) {
   const card = document.createElement('button');
   card.type = 'button';
@@ -561,19 +583,35 @@ function createSpaceRow(space, options) {
   card.append(avatar, copy, side);
   card.addEventListener('click', () => openSpace(space.directoryName));
 
-  if (!options.onRemove) return card;
+  if (!options.onEdit && !options.onRemove) return card;
 
   const row = document.createElement('div');
   row.className = 'space-card-row';
 
-  const removeButton = document.createElement('button');
-  removeButton.type = 'button';
-  removeButton.className = 'space-remove-button';
-  removeButton.textContent = '移除';
-  removeButton.setAttribute('aria-label', `移除项目空间 ${space.name}`);
-  removeButton.addEventListener('click', () => options.onRemove(space, removeButton));
+  const actions = document.createElement('div');
+  actions.className = 'space-card-actions';
 
-  row.append(card, removeButton);
+  if (options.onEdit) {
+    const editButton = document.createElement('button');
+    editButton.type = 'button';
+    editButton.className = 'space-edit-button';
+    editButton.textContent = tr('编辑');
+    editButton.setAttribute('aria-label', tr('编辑项目空间 {0}', [space.name]));
+    editButton.addEventListener('click', () => options.onEdit(space, editButton));
+    actions.append(editButton);
+  }
+
+  if (options.onRemove) {
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'space-remove-button';
+    removeButton.textContent = tr('移除');
+    removeButton.setAttribute('aria-label', tr('移除项目空间 {0}', [space.name]));
+    removeButton.addEventListener('click', () => options.onRemove(space, removeButton));
+    actions.append(removeButton);
+  }
+
+  row.append(card, actions);
   return row;
 }
 
@@ -593,35 +631,51 @@ function showAllSpacesStatus(message, isError = false) {
   allSpacesStatus.hidden = !message;
 }
 
-// 移除指定空间并在弹窗内反馈结果；只删除本机空间信息，代码仓库本身不受影响。
-async function removeSpaceFromAllSpaces(space, button) {
+// 确认并移除指定空间，通过调用方提供的状态函数反馈结果；只删除本机空间信息，不触碰仓库文件。
+// 输入：space 空间对象，button 触发按钮，showStatus 状态输出函数；输出：无。
+async function removeSpaceWithStatus(space, button, showStatus) {
   button.disabled = true;
-  showAllSpacesStatus('');
+  showStatus('');
   try {
     const result = await window.whyWeave.removeSpace({
       directoryName: space.directoryName,
       name: space.name,
     });
     if (!result?.ok) {
-      if (!result?.canceled) showAllSpacesStatus(result?.message || '移除项目空间时发生错误。', true);
+      if (!result?.canceled) showStatus(result?.message || '移除项目空间时发生错误。', true);
       return;
     }
+    if (activeSpace?.directoryName === space.directoryName) activeSpace = null;
     await refreshSpaces();
-    showAllSpacesStatus(`已移除项目空间“${space.name}”。`);
+    showStatus(`已移除项目空间“${space.name}”。`);
   } catch {
-    showAllSpacesStatus('移除项目空间时发生错误，请重试。', true);
+    showStatus('移除项目空间时发生错误，请重试。', true);
   } finally {
     button.disabled = false;
   }
 }
 
-// 渲染“全部项目空间”列表，同步空状态与底部计数；每行提供移除入口。
+// 移除“全部项目空间”弹窗中的空间，并在弹窗底部显示结果。
+// 输入：space 空间对象，button 触发按钮；输出：无。
+function removeSpaceFromAllSpaces(space, button) {
+  return removeSpaceWithStatus(space, button, showAllSpacesStatus);
+}
+
+// 移除启动页最近打开列表中的空间，并在启动页状态区显示结果。
+// 输入：space 空间对象，button 触发按钮；输出：无。
+function removeSpaceFromWelcome(space, button) {
+  return removeSpaceWithStatus(space, button, showOperationStatus);
+}
+
+// 渲染“全部项目空间”列表，同步空状态与底部计数；每行提供编辑与移除入口。
+// 输入：无；输出：无。
 function renderAllSpaces() {
   const matches = filterSpaces(knownSpaces, spaceSearchInput.value);
   allSpacesList.replaceChildren(...matches.map((space) => (
     createSpaceRow(space, {
       previewMeta: false,
       showArrow: false,
+      onEdit: openSpaceEditor,
       onRemove: removeSpaceFromAllSpaces,
     })
   )));
@@ -630,6 +684,7 @@ function renderAllSpaces() {
 }
 
 // 按主进程提供的最近打开顺序渲染前几个空间；全部空间在弹窗中展示，列表为空时显示引导占位。
+// 输入：spaces 空间列表，recentDirectoryNames 最近打开目录名顺序；输出：无。
 function renderSpaces(spaces, recentDirectoryNames = []) {
   knownSpaces = spaces;
   const spacesByDirectoryName = new Map(
@@ -640,7 +695,12 @@ function renderSpaces(spaces, recentDirectoryNames = []) {
     .filter(Boolean)
     .slice(0, RECENT_SPACE_LIMIT);
   spaceList.replaceChildren(...recent.map((space) => (
-    createSpaceRow(space, { previewMeta: true, showArrow: true })
+    createSpaceRow(space, {
+      previewMeta: true,
+      showArrow: true,
+      onEdit: openSpaceEditor,
+      onRemove: removeSpaceFromWelcome,
+    })
   )));
   spacesEmpty.hidden = spaces.length > 0;
   recentAllButton.hidden = spaces.length === 0;
@@ -677,15 +737,13 @@ async function refreshSpaces() {
     const result = await window.whyWeave.listSpaces();
     if (!result.ok) {
       renderSpaces([], []);
-      operationStatus.textContent = result.message;
-      operationStatus.hidden = false;
+      showOperationStatus(result.message, true);
       return;
     }
     renderSpaces(result.spaces, result.recentDirectoryNames || []);
   } catch {
     renderSpaces([], []);
-    operationStatus.textContent = '读取项目空间列表时发生错误。';
-    operationStatus.hidden = false;
+    showOperationStatus('读取项目空间列表时发生错误。', true);
   }
 }
 
@@ -693,15 +751,13 @@ async function openSpace(directoryName) {
   try {
     const result = await window.whyWeave.openSpace(directoryName);
     if (!result.ok) {
-      operationStatus.textContent = result.message;
-      operationStatus.hidden = false;
+      showOperationStatus(result.message, true);
       return false;
     }
     await renderSpaceView(result.space);
     return true;
   } catch {
-    operationStatus.textContent = '打开项目空间时发生错误，请重试。';
-    operationStatus.hidden = false;
+    showOperationStatus('打开项目空间时发生错误，请重试。', true);
     return false;
   }
 }
@@ -8758,6 +8814,28 @@ function closeSettingsModal() {
   settingsModal.hidden = true;
 }
 
+let appVersionPromise = null;
+
+// 打开应用内 About 弹窗，读取根 package.json 版本并按当前界面语言显示。
+// 输入：无；输出：无。
+function openAboutModal() {
+  aboutModal.hidden = false;
+  aboutModalClose.focus();
+  if (!appVersionPromise) {
+    appVersionPromise = Promise.resolve(window.whyWeave.getAppInfo()).catch(() => null);
+  }
+  void appVersionPromise.then((info) => {
+    const version = typeof info?.version === 'string' ? info.version : '';
+    aboutVersion.textContent = tr('版本 {0}', [version]);
+  });
+}
+
+// 关闭应用内 About 弹窗。
+// 输入：无；输出：无。
+function closeAboutModal() {
+  aboutModal.hidden = true;
+}
+
 // 根据保存、切换或测试状态统一禁用设置页相关控件，避免并发操作。
 function updateLlmSettingsBusyState() {
   const busy = llmSettingsSaving || llmSettingsTesting;
@@ -8973,53 +9051,151 @@ async function initializeHookOnboarding() {
   if (hookShouldPrompt && tools.length > 0) renderHookToast(tools);
 }
 
+// 同步新建/编辑表单的提交按钮文案与禁用状态，并更新移除空间按钮的忙碌状态。
+// 输入：无；输出：无。
+function updateSpaceSubmitButton() {
+  const isEditing = Boolean(editingSpaceDirectoryName);
+  createSpaceButton.textContent = tr(
+    isCreatingSpace
+      ? (isEditing ? '正在保存…' : '正在创建…')
+      : (isEditing ? '保存更改' : '创建并打开'),
+  );
+  createSpaceButton.disabled = isCreatingSpace
+    || !nameInput.value.trim()
+    || repositories.length === 0;
+  editSpaceDeleteButton.disabled = isCreatingSpace || isRemovingEditedSpace;
+}
+
+// 按当前模式刷新新建/编辑表单的标题、说明、无障碍标签与操作按钮。
+// 输入：无；输出：无。
+function updateSpaceFormMode() {
+  const isEditing = Boolean(editingSpaceDirectoryName);
+  newSpaceKickerLabel.textContent = tr(isEditing ? '编辑项目空间' : '新建项目空间');
+  newSpaceTitle.textContent = tr(isEditing ? '修改项目空间信息' : '给这个项目空间起个名字');
+  newSpaceSubtitle.textContent = tr(
+    isEditing
+      ? '修改空间名称、项目仓库与项目说明。仓库仍保存在原位置。'
+      : '选择同一产品关联的代码仓库。仓库仍保存在原位置。',
+  );
+  spaceNameHint.textContent = tr(
+    isEditing
+      ? '修改后会更新显示名称，内部目录名保持不变。'
+      : '创建后可在启动页点击“编辑”修改名称、仓库与项目说明。',
+  );
+  spaceFormCard.setAttribute('aria-label', tr(isEditing ? '编辑项目空间' : '新建项目空间'));
+  editSpaceDeleteButton.hidden = !isEditing;
+  updateSpaceSubmitButton();
+}
+
+// 从启动页或全部空间弹窗进入编辑模式，在当前表单中填入空间名称、仓库与项目说明。
+// 输入：space 空间对象；输出：无。
+function openSpaceEditor(space) {
+  if (!space || typeof space.directoryName !== 'string') return;
+  editingSpaceDirectoryName = space.directoryName;
+  editingSpaceOriginalName = typeof space.name === 'string' && space.name.trim()
+    ? space.name.trim()
+    : space.directoryName;
+  nameInput.value = typeof space.name === 'string' ? space.name : '';
+  const spaceRepositories = Array.isArray(space.repositories) ? space.repositories : [];
+  repositories.splice(
+    0,
+    repositories.length,
+    ...spaceRepositories
+      .filter((repository) => repository && typeof repository.path === 'string')
+      .map((repository) => ({
+        ...repository,
+        description: typeof repository.description === 'string' ? repository.description : '',
+      })),
+  );
+  showSpaceError('');
+  showOperationStatus('');
+  showAllSpacesStatus('');
+  updateSpaceFormMode();
+  renderRepositories();
+  window.location.hash = '#new-space';
+}
+
+// 渲染表单中的仓库列表与项目说明输入框，并同步仓库计数和提交按钮状态。
+// 输入：无；输出：无。
 function renderRepositories() {
   repositoryList.replaceChildren();
   repositoryEmpty.hidden = repositories.length > 0;
   repositoryList.append(repositoryEmpty);
 
-  if (repositories.length === 0) {
-    repositoryCount.textContent = '尚未添加仓库';
-  } else {
-    repositoryCount.textContent = `已添加 ${repositories.length} 个仓库`;
-  }
+  repositoryCount.textContent = repositories.length === 0
+    ? tr('尚未添加仓库')
+    : tr('已添加 {0} 个仓库', [repositories.length]);
 
   repositories.forEach((repository, index) => {
     const item = document.createElement('article');
     item.className = 'repository-item';
+
+    const header = document.createElement('div');
+    header.className = 'repository-item-header';
 
     const details = buildRepositoryDetails(repository);
 
     const removeButton = document.createElement('button');
     removeButton.className = 'remove-repository-button';
     removeButton.type = 'button';
-    removeButton.textContent = '移除';
-    removeButton.setAttribute('aria-label', `移除仓库 ${getRepositoryName(repository.path)}`);
+    removeButton.textContent = tr('移除');
+    removeButton.setAttribute('aria-label', tr('移除仓库 {0}', [getRepositoryName(repository.path)]));
     removeButton.addEventListener('click', () => {
       repositories.splice(index, 1);
       showSpaceError('');
       renderRepositories();
     });
+    header.append(details, removeButton);
 
-    item.append(details, removeButton);
+    const descriptionField = document.createElement('label');
+    descriptionField.className = 'repository-description-field';
+
+    const descriptionLabel = document.createElement('span');
+    descriptionLabel.className = 'repository-description-label';
+    descriptionLabel.textContent = tr('项目说明（可选）');
+
+    const descriptionInput = document.createElement('textarea');
+    descriptionInput.className = 'repository-description-input';
+    descriptionInput.rows = 2;
+    descriptionInput.maxLength = 500;
+    descriptionInput.placeholder = tr('说明这个仓库在项目中的作用，例如：前端管理台');
+    descriptionInput.value = typeof repository.description === 'string' ? repository.description : '';
+    descriptionInput.setAttribute(
+      'aria-label',
+      tr('仓库 {0} 的项目说明', [getRepositoryName(repository.path)]),
+    );
+    descriptionInput.addEventListener('input', () => {
+      repository.description = descriptionInput.value;
+    });
+    descriptionField.append(descriptionLabel, descriptionInput);
+
+    item.append(header, descriptionField);
     repositoryList.append(item);
   });
 
-  createSpaceButton.disabled = isCreatingSpace || !nameInput.value.trim() || repositories.length === 0;
+  updateSpaceSubmitButton();
 }
 
+// 重置新建/编辑表单，清空名称、仓库草稿与错误信息并恢复新建模式。
+// 输入：无；输出：无。
 function resetSpaceForm() {
+  editingSpaceDirectoryName = null;
+  editingSpaceOriginalName = '';
+  isRemovingEditedSpace = false;
   nameInput.value = '';
   repositories.splice(0, repositories.length);
   showSpaceError('');
+  updateSpaceFormMode();
   renderRepositories();
 }
 
 nameInput.addEventListener('input', () => {
   showSpaceError('');
-  renderRepositories();
+  updateSpaceSubmitButton();
 });
 
+// 选择本地仓库并追加到当前表单草稿，同时阻止重复仓库与反馈错误。
+// 输入：无；输出：无。
 addRepositoryButton.addEventListener('click', async () => {
   addRepositoryButton.disabled = true;
   showSpaceError('');
@@ -9038,7 +9214,7 @@ addRepositoryButton.addEventListener('click', async () => {
       return;
     }
 
-    repositories.push(repository);
+    repositories.push({ ...repository, description: '' });
     renderRepositories();
   } catch {
     showSpaceError('选择仓库时发生错误，请重试。');
@@ -9047,43 +9223,94 @@ addRepositoryButton.addEventListener('click', async () => {
   }
 });
 
+// 提交新建或编辑表单：创建成功后打开空间；编辑成功后留在启动页并刷新列表。
+// 输入：无；输出：无。
 createSpaceButton.addEventListener('click', async () => {
   if (createSpaceButton.disabled) return;
 
+  const editingDirectoryName = editingSpaceDirectoryName;
+  const isEditing = Boolean(editingDirectoryName);
   isCreatingSpace = true;
-  createSpaceButton.textContent = '正在创建…';
   showSpaceError('');
-  renderRepositories();
+  updateSpaceSubmitButton();
 
   try {
-    const result = await window.whyWeave.createSpace({
+    const payload = {
       name: nameInput.value,
       repositories,
-    });
+    };
+    if (isEditing) payload.directoryName = editingDirectoryName;
+    const result = isEditing
+      ? await window.whyWeave.updateSpace(payload)
+      : await window.whyWeave.createSpace(payload);
 
     if (!result.ok) {
       showSpaceError(result.message);
       return;
     }
 
-    operationStatus.textContent = `项目空间“${result.space.name}”已创建。元数据保存在：${result.space.metadataPath}`;
-    operationStatus.hidden = false;
+    if (isEditing) {
+      const updatedName = result.space.name;
+      resetSpaceForm();
+      window.location.hash = '';
+      showOperationStatus(`项目空间“${updatedName}”已更新。`);
+      await refreshSpaces();
+      return;
+    }
+
+    showOperationStatus(`项目空间“${result.space.name}”已创建。元数据保存在：${result.space.metadataPath}`);
     resetSpaceForm();
     window.location.hash = '';
     await refreshSpaces();
     const opened = await openSpace(result.space.directoryName);
     if (opened) await maybeShowProjectInstructionOnboarding(result.space);
   } catch {
-    showSpaceError('创建项目空间时发生错误，请重试。');
+    showSpaceError(
+      isEditing ? '保存项目空间时发生错误，请重试。' : '创建项目空间时发生错误，请重试。',
+    );
   } finally {
     isCreatingSpace = false;
-    createSpaceButton.textContent = '创建并打开';
-    renderRepositories();
+    updateSpaceFormMode();
+  }
+});
+
+// 在编辑表单中确认并移除当前空间，成功后关闭表单、恢复启动页并刷新列表。
+// 输入：无；输出：无。
+editSpaceDeleteButton.addEventListener('click', async () => {
+  if (!editingSpaceDirectoryName || isCreatingSpace || isRemovingEditedSpace) return;
+
+  const directoryName = editingSpaceDirectoryName;
+  const displayName = editingSpaceOriginalName || directoryName;
+  isRemovingEditedSpace = true;
+  showSpaceError('');
+  updateSpaceSubmitButton();
+
+  try {
+    const result = await window.whyWeave.removeSpace({
+      directoryName,
+      name: displayName,
+    });
+    if (!result?.ok) {
+      if (!result?.canceled) showSpaceError(result?.message || '移除项目空间时发生错误。');
+      return;
+    }
+
+    if (activeSpace?.directoryName === directoryName) activeSpace = null;
+    resetSpaceForm();
+    window.location.hash = '';
+    showOperationStatus(`已移除项目空间“${displayName}”。`);
+    await refreshSpaces();
+  } catch {
+    showSpaceError('移除项目空间时发生错误，请重试。');
+  } finally {
+    isRemovingEditedSpace = false;
+    updateSpaceSubmitButton();
   }
 });
 
 cancelCreateSpace.addEventListener('click', resetSpaceForm);
 backToWelcome.addEventListener('click', showWelcomeView);
+manageSpacesButton.addEventListener('click', showWelcomeView);
 spaceSearchInput.addEventListener('input', renderAllSpaces);
 closeAllSpacesButton.addEventListener('click', closeAllSpacesView);
 closeAllSpacesFooterButton.addEventListener('click', closeAllSpacesView);
@@ -9105,6 +9332,10 @@ hookToastClose.addEventListener('click', () => {
 settingsModalClose.addEventListener('click', closeSettingsModal);
 settingsModal.addEventListener('click', (event) => {
   if (event.target === settingsModal) closeSettingsModal();
+});
+aboutModalClose.addEventListener('click', closeAboutModal);
+aboutModal.addEventListener('click', (event) => {
+  if (event.target === aboutModal) closeAboutModal();
 });
 settingsNavItems.forEach((item) => {
   item.addEventListener('click', () => {
@@ -9245,19 +9476,23 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   focusWorkspaceSearch();
 });
-// 打开弹窗时重置搜索或 Hook 选择，并聚焦主要操作区域。
+// 打开弹窗时重置搜索或 Hook 选择，并聚焦主要操作区域；离开新建/编辑弹层时清理表单。
 window.addEventListener('hashchange', () => {
+  if (window.location.hash !== '#new-space') resetSpaceForm();
   if (window.location.hash === '#all-spaces') {
     spaceSearchInput.value = '';
     showAllSpacesStatus('');
     renderAllSpaces();
     spaceSearchInput.focus();
-    return;
   }
 });
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (!aboutModal.hidden) {
+    closeAboutModal();
+    return;
+  }
   if (!settingsModal.hidden) {
     closeSettingsModal();
     return;
@@ -9637,6 +9872,11 @@ document.querySelectorAll('.workspace-rail-button[data-tooltip]').forEach((butto
 if (typeof window.whyWeave.onOpenSettings === 'function') {
   window.whyWeave.onOpenSettings((payload) => {
     void openSettingsModal(payload?.section || 'ai');
+  });
+}
+if (typeof window.whyWeave.onOpenAbout === 'function') {
+  window.whyWeave.onOpenAbout(() => {
+    openAboutModal();
   });
 }
 

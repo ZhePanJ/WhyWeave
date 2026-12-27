@@ -9,8 +9,10 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   AUTHOR_NOTE_BLOCK,
+  AUTHOR_NOTE_BLOCK_EN,
   MANAGED_BLOCK_START,
   MANAGED_BLOCK_END,
+  getProjectInstructionTemplate,
   hasAuthorNoteInstruction,
   hasAgentsImport,
   buildProjectInstructionPlan,
@@ -49,6 +51,29 @@ test('检测缺失 AGENTS.md 时只生成创建计划，不直接写文件', asy
   assert.equal(plan.files[0].action, 'create');
   assert.equal(plan.files[0].previewContent, AUTHOR_NOTE_BLOCK);
   assert.equal(await fileExists(path.join(repository, 'AGENTS.md')), false);
+});
+
+test('按语言选择中英文作者说明指令模板', async (t) => {
+  const root = await createTempRoot(t);
+  const repository = path.join(root, 'repo-en');
+  await fsPromises.mkdir(repository, { recursive: true });
+
+  assert.equal(getProjectInstructionTemplate(), AUTHOR_NOTE_BLOCK);
+  assert.equal(getProjectInstructionTemplate('zh'), AUTHOR_NOTE_BLOCK);
+  assert.equal(getProjectInstructionTemplate('en'), AUTHOR_NOTE_BLOCK_EN);
+
+  const plan = await buildProjectInstructionPlan(repository, 'en');
+  assert.equal(plan.files[0].previewContent, AUTHOR_NOTE_BLOCK_EN);
+  assert.ok(plan.files[0].previewContent.includes('### WhyWeave Author Note'));
+  assert.equal(plan.files[0].previewContent.includes('### WhyWeave 作者说明'), false);
+
+  const result = await initializeRepositoryInstructions(repository, 'en');
+  assert.equal(result.ok, true);
+  const content = await fsPromises.readFile(path.join(repository, 'AGENTS.md'), 'utf8');
+  assert.ok(content.includes('## WhyWeave Author Note'));
+  assert.ok(content.includes('not recorded'));
+  assert.equal(content.includes('## WhyWeave 作者说明'), false);
+  assert.equal(hasAuthorNoteInstruction(content), true);
 });
 
 test('初始化会创建 AGENTS.md 且重复执行保持幂等', async (t) => {
@@ -137,6 +162,12 @@ test('识别已有作者说明标题与结构化标记，不重复追加', async
   await fsPromises.writeFile(agentsPath, existing, 'utf8');
 
   assert.equal(hasAuthorNoteInstruction(existing), true);
+  assert.equal(hasAuthorNoteInstruction([
+    '### WhyWeave Author Note',
+    '```json',
+    '{"schema_version": 1, "kind": "whyweave_author_note"}',
+    '```',
+  ].join('\n')), true);
   const plan = await buildProjectInstructionPlan(repository);
   assert.equal(plan.status, 'configured');
   assert.equal(plan.files.length, 0);
@@ -269,6 +300,10 @@ test('扫描项目空间会去重仓库、合并空间名并隔离缺失仓库�
   assert.equal(resultMissing.ok, false);
   assert.equal(resultMissing.status, 'error');
   assert.deepEqual(resultMissing.files, []);
+
+  const englishScan = await scanProjectInstructions({ spacesDirectory, language: 'en' });
+  const englishResultA = englishScan.repositories.find((repository) => repository.path === path.resolve(repoA));
+  assert.equal(englishResultA.files[0].previewContent, AUTHOR_NOTE_BLOCK_EN);
 });
 
 test('项目空间目录不存在时扫描返回空列表', async (t) => {

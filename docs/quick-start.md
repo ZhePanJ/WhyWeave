@@ -69,7 +69,7 @@ Notes:
 
 - Hook capture data is written to the local user data directory; code and conversations are not uploaded.
 - A snapshot is the state of the Git worktree relative to HEAD when the event occurred, not the latest code.
-- If the AI's final reply contains `### WhyWeave 作者说明`, WhyWeave parses it as a structured author note that you can confirm in the record.
+- If the AI's final reply contains `### WhyWeave 作者说明` or `### WhyWeave Author Note`, WhyWeave parses it as a structured author note that you can confirm in the record.
 
 ## 6. Launch AI Coding CLIs in the Integrated Terminal
 

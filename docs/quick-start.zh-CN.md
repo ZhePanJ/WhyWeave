@@ -67,7 +67,7 @@ Hook 的 stdout 协议、手动验证、配置位置和卸载步骤见：
 
 - Hook 采集写入本机用户数据目录，不上传代码或对话。
 - 快照是事件发生时的 Git 工作区相对 HEAD 状态，不是当前最新代码。
-- 如果 AI 的最后回复包含 `### WhyWeave 作者说明`，WhyWeave 会解析为结构化作者说明；你可以在记录中确认它。
+- 如果 AI 的最后回复包含 `### WhyWeave 作者说明` 或 `### WhyWeave Author Note`，WhyWeave 会解析为结构化作者说明；你可以在记录中确认它。
 
 ## 6. 在内嵌终端启动 AI coding 命令行
 

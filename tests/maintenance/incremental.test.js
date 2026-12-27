@@ -28,9 +28,29 @@ function createCountingParser(client) {
   };
 }
 
+/**
+ * 创建临时仓库并完成初始扫描与绑定，同时注册按顺序释放资源的清理钩子。
+ * 输入：测试上下文与相对路径到文件内容的映射；输出：仓库目录、数据库、解析器与 manifest。
+ */
 async function setupRepository(t, files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-incremental-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let db = null;
+  let client = null;
+  t.after(async () => {
+    try {
+      if (client) {
+        await client.terminate();
+      }
+    } finally {
+      try {
+        if (db) {
+          db.close();
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  });
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(repo, { recursive: true });
   for (const [relativePath, content] of Object.entries(files)) {
@@ -38,10 +58,8 @@ async function setupRepository(t, files) {
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
     fs.writeFileSync(absolutePath, content);
   }
-  const db = openRepositoryDatabase(path.join(dir, 'index.sqlite'));
-  t.after(() => db.close());
-  const client = new ParserWorkerClient({ assetsDir: ASSETS_DIR, timeoutMs: 15000 });
-  t.after(() => client.terminate());
+  db = openRepositoryDatabase(path.join(dir, 'index.sqlite'));
+  client = new ParserWorkerClient({ assetsDir: ASSETS_DIR, timeoutMs: 15000 });
   const parser = createCountingParser(client);
   const manifest = loadManifest(ASSETS_DIR);
   const initial = await scanRepository({
