@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
-const AUTHOR_NOTE_HEADING = 'WhyWeave 作者说明';
+const AUTHOR_NOTE_HEADINGS = ['WhyWeave 作者说明', 'WhyWeave Author Note'];
 const MAX_CODE_REFS = 6;
 const MAX_CODE_LINES = 240;
 const CODE_CONTEXT_LINES = 30;
@@ -108,9 +108,19 @@ function toLineNumber(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
+// 查找最后一个中英文作者说明标题的位置，没有标题时返回 -1。
+// 输入：message 助手消息文本；输出：标题起始索引或 -1。
+function findLastAuthorNoteHeadingIndex(message) {
+  let latest = -1;
+  for (const heading of AUTHOR_NOTE_HEADINGS) {
+    latest = Math.max(latest, message.lastIndexOf(heading));
+  }
+  return latest;
+}
+
 // 查找作者说明 JSON：优先标题后的代码块；没有标题时接受带 whyweave_author_note 标记的代码块。
 function findAuthorNoteObject(message) {
-  const headingIndex = message.lastIndexOf(AUTHOR_NOTE_HEADING);
+  const headingIndex = findLastAuthorNoteHeadingIndex(message);
   const hasHeading = headingIndex >= 0;
   const scope = hasHeading ? message.slice(headingIndex) : message;
   let fallback = null;
@@ -192,7 +202,7 @@ function stripAuthorNoteText(message) {
     }
     return block;
   });
-  const headingIndex = text.lastIndexOf(AUTHOR_NOTE_HEADING);
+  const headingIndex = findLastAuthorNoteHeadingIndex(text);
   if (headingIndex >= 0) {
     const lineStart = text.lastIndexOf('\n', headingIndex) + 1;
     const prefix = text.slice(lineStart, headingIndex);

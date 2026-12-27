@@ -217,6 +217,9 @@ const projectInstructionOnboardingLater = document.getElementById('project-instr
 const projectInstructionOnboardingConfirm = document.getElementById('project-instruction-onboarding-confirm');
 const settingsModal = document.getElementById('settings-modal');
 const settingsModalClose = document.getElementById('settings-modal-close');
+const aboutModal = document.getElementById('about-modal');
+const aboutModalClose = document.getElementById('about-modal-close');
+const aboutVersion = document.getElementById('about-version');
 const settingsNavItems = [...document.querySelectorAll('.settings-nav-item[data-settings-section]')];
 const settingsContent = document.querySelector('.settings-content');
 const settingsPanelAi = document.getElementById('settings-panel-ai');
@@ -8811,6 +8814,28 @@ function closeSettingsModal() {
   settingsModal.hidden = true;
 }
 
+let appVersionPromise = null;
+
+// 打开应用内 About 弹窗，读取根 package.json 版本并按当前界面语言显示。
+// 输入：无；输出：无。
+function openAboutModal() {
+  aboutModal.hidden = false;
+  aboutModalClose.focus();
+  if (!appVersionPromise) {
+    appVersionPromise = Promise.resolve(window.whyWeave.getAppInfo()).catch(() => null);
+  }
+  void appVersionPromise.then((info) => {
+    const version = typeof info?.version === 'string' ? info.version : '';
+    aboutVersion.textContent = tr('版本 {0}', [version]);
+  });
+}
+
+// 关闭应用内 About 弹窗。
+// 输入：无；输出：无。
+function closeAboutModal() {
+  aboutModal.hidden = true;
+}
+
 // 根据保存、切换或测试状态统一禁用设置页相关控件，避免并发操作。
 function updateLlmSettingsBusyState() {
   const busy = llmSettingsSaving || llmSettingsTesting;
@@ -9308,6 +9333,10 @@ settingsModalClose.addEventListener('click', closeSettingsModal);
 settingsModal.addEventListener('click', (event) => {
   if (event.target === settingsModal) closeSettingsModal();
 });
+aboutModalClose.addEventListener('click', closeAboutModal);
+aboutModal.addEventListener('click', (event) => {
+  if (event.target === aboutModal) closeAboutModal();
+});
 settingsNavItems.forEach((item) => {
   item.addEventListener('click', () => {
     void activateSettingsSection(item.dataset.settingsSection);
@@ -9460,6 +9489,10 @@ window.addEventListener('hashchange', () => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (!aboutModal.hidden) {
+    closeAboutModal();
+    return;
+  }
   if (!settingsModal.hidden) {
     closeSettingsModal();
     return;
@@ -9839,6 +9872,11 @@ document.querySelectorAll('.workspace-rail-button[data-tooltip]').forEach((butto
 if (typeof window.whyWeave.onOpenSettings === 'function') {
   window.whyWeave.onOpenSettings((payload) => {
     void openSettingsModal(payload?.section || 'ai');
+  });
+}
+if (typeof window.whyWeave.onOpenAbout === 'function') {
+  window.whyWeave.onOpenAbout(() => {
+    openAboutModal();
   });
 }
 

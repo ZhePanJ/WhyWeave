@@ -96,6 +96,13 @@ test('multi-round prompts stay independent and only associated events survive', 
 
   const parsed = parseAuthorNote(events.find((event) => event.eventId === 'evt-stop')?.assistantMessage);
   assert.equal(parsed.goal, '补充多轮输入证据');
+  const englishParsed = parseAuthorNote(
+    `Done.\n\n### WhyWeave Author Note\n\`\`\`json\n${JSON.stringify({
+      ...authorNote,
+      goal: 'Add English author note parsing',
+    })}\n\`\`\``,
+  );
+  assert.equal(englishParsed.goal, 'Add English author note parsing');
   const notes = collectAuthorNoteEvidence(association.associated);
   assert.equal(notes.length, 1);
   assert.equal(notes[0].type, 'author_note');

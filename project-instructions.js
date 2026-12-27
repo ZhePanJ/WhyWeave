@@ -10,8 +10,9 @@ const CLAUDE_FILE = 'CLAUDE.md';
 const SPACE_METADATA_FILE = 'space.json';
 const MANAGED_BLOCK_START = '<!-- whyweave:author-note:start -->';
 const MANAGED_BLOCK_END = '<!-- whyweave:author-note:end -->';
-const AUTHOR_NOTE_HEADING = 'WhyWeave 作者说明';
+const AUTHOR_NOTE_HEADINGS = ['WhyWeave 作者说明', 'WhyWeave Author Note'];
 const CLAUDE_AGENTS_IMPORT = '@AGENTS.md';
+const INSTRUCTION_LANGUAGES = ['zh', 'en'];
 
 const AUTHOR_NOTE_BLOCK = [
   MANAGED_BLOCK_START,
@@ -57,18 +58,69 @@ const AUTHOR_NOTE_BLOCK = [
   '',
 ].join('\n');
 
-// 返回可复制的标准作者说明指令区块。
-// 输入：无；输出：Markdown 指令文本。
-function getProjectInstructionTemplate() {
-  return AUTHOR_NOTE_BLOCK;
+const AUTHOR_NOTE_BLOCK_EN = [
+  MANAGED_BLOCK_START,
+  '## WhyWeave Author Note',
+  '',
+  'When this turn includes code changes, append a brief, structured author note to the end of your final reply, with the fixed heading `### WhyWeave Author Note`. Summarize only the goal, implementation choices, and rationale directly observable in the current task material. Do not reveal hidden reasoning or evaluate whether the implementation is reasonable or correct. Turns without code changes do not require an author note.',
+  '',
+  '- Include only repository-relative paths, symbols, and line numbers that are directly observable; `snapshot_id`, Git commits, internal repository IDs, and snippet hashes are associated and computed by Hook/WhyWeave—do not guess or fill them in.',
+  '- When the reason cannot be confirmed, write `not recorded` and set `basis` to `not_recorded`.',
+  '- The note is the AI\'s self-description and does not mean the developer has confirmed it.',
+  '',
+  '```json',
+  '{',
+  '  "schema_version": 1,',
+  '  "kind": "whyweave_author_note",',
+  '  "goal": "The goal of this change",',
+  '  "implementation_summary": "A brief description of the actual code behavior changes",',
+  '  "decisions": [',
+  '    {',
+  '      "choice": "A specific implementation choice",',
+  '      "reason": "A reason explicitly recorded in the current material, or not recorded",',
+  '      "basis": "project_material",',
+  '      "code_refs": [',
+  '        {',
+  '          "path": "src/example.ts",',
+  '          "symbol": "exampleSymbol",',
+  '          "line_start": 10,',
+  '          "line_end": 20',
+  '        }',
+  '      ]',
+  '    }',
+  '  ]',
+  '}',
+  '```',
+  '',
+  '- `goal`: Summarize the purpose of the task without restating every requirement.',
+  '- `implementation_summary`: Describe only what the code does; do not evaluate whether it is good or bad.',
+  '- `decisions`: Important implementation choices; use an empty array when nothing needs to be called out.',
+  '- `decisions[].reason`: A reason supported by the material; write `not recorded` when none is recorded, and do not guess.',
+  '- `decisions[].basis`: One of `user_prompt`, `project_material`, `session_context`, or `not_recorded`.',
+  '- `decisions[].code_refs`: Code locations that support or illustrate the choice; use an empty array when no location can be identified. `path` is repository-relative using `/`; `symbol` is `null` when it cannot be identified; `line_start` and `line_end` are 1-based inclusive, or `null` when unknown.',
+  MANAGED_BLOCK_END,
+  '',
+].join('\n');
+
+// 规范化项目指令语言，仅支持英文，其余值统一回退为中文。
+// 输入：language 语言标识；输出：'zh' 或 'en'。
+function normalizeInstructionLanguage(language) {
+  const normalized = typeof language === 'string' ? language.trim().toLowerCase() : '';
+  return INSTRUCTION_LANGUAGES.includes(normalized) ? normalized : 'zh';
 }
 
-// 判断文本是否已包含 WhyWeave 作者说明指令，兼容受管标记和已有标题加 JSON 结构的写法。
+// 返回可复制的指定语言标准作者说明指令区块。
+// 输入：language 语言标识，默认中文；输出：Markdown 指令文本。
+function getProjectInstructionTemplate(language = 'zh') {
+  return normalizeInstructionLanguage(language) === 'en' ? AUTHOR_NOTE_BLOCK_EN : AUTHOR_NOTE_BLOCK;
+}
+
+// 判断文本是否已包含 WhyWeave 作者说明指令，兼容受管标记和中英文标题加 JSON 结构的写法。
 // 输入：content 文件文本；输出：是否已包含指令。
 function hasAuthorNoteInstruction(content) {
   if (typeof content !== 'string' || content.length === 0) return false;
   if (content.includes(MANAGED_BLOCK_START)) return true;
-  return content.includes(AUTHOR_NOTE_HEADING)
+  return AUTHOR_NOTE_HEADINGS.some((heading) => content.includes(heading))
     && (content.includes('whyweave_author_note') || content.includes('schema_version'));
 }
 
@@ -101,8 +153,9 @@ function appendInstructionContent(existing, addition) {
 }
 
 // 检查仓库根目录的 AGENTS.md / CLAUDE.md，生成初始化写入计划而不修改文件。
-// 输入：repositoryPath 仓库根目录；输出：包含状态、待写文件和预览文本的计划对象。
-async function buildProjectInstructionPlan(repositoryPath) {
+// 输入：repositoryPath 仓库根目录、language 指令语言，默认中文；输出：包含状态、待写文件和预览文本的计划对象。
+async function buildProjectInstructionPlan(repositoryPath, language = 'zh') {
+  const instructionBlock = getProjectInstructionTemplate(language);
   const resolvedPath = path.resolve(repositoryPath);
   const metadata = await fsPromises.stat(resolvedPath);
   if (!metadata.isDirectory()) {
@@ -127,7 +180,7 @@ async function buildProjectInstructionPlan(repositoryPath) {
       relativePath: AGENTS_FILE,
       path: agentsPath,
       action,
-      previewContent: AUTHOR_NOTE_BLOCK,
+      previewContent: instructionBlock,
     });
   }
   if (claudeContent !== null && !claudeConfigured && !claudeImportsAgents) {
@@ -209,15 +262,15 @@ async function listProjectInstructionRepositories(spacesDirectory) {
 }
 
 // 扫描项目空间仓库并汇总每个仓库的指令状态与预览内容。
-// 输入：spacesDirectory 项目空间根目录；输出：仓库检测结果列表或错误信息。
-async function scanProjectInstructions({ spacesDirectory }) {
+// 输入：spacesDirectory 项目空间根目录、language 指令语言，默认中文；输出：仓库检测结果列表或错误信息。
+async function scanProjectInstructions({ spacesDirectory, language = 'zh' }) {
   const listed = await listProjectInstructionRepositories(spacesDirectory);
   if (!listed.ok) return { ok: false, repositories: [], message: listed.message };
 
   const repositories = [];
   for (const repository of listed.repositories) {
     try {
-      const plan = await buildProjectInstructionPlan(repository.path);
+      const plan = await buildProjectInstructionPlan(repository.path, language);
       repositories.push({ ...plan, spaceNames: repository.spaceNames });
     } catch (error) {
       repositories.push({
@@ -235,9 +288,10 @@ async function scanProjectInstructions({ spacesDirectory }) {
 }
 
 // 重新计算计划并写入缺失的指令文件，已有内容只追加不覆盖。
-// 输入：repositoryPath 仓库根目录；输出：实际写入的文件列表和结果状态。
-async function initializeRepositoryInstructions(repositoryPath) {
-  const plan = await buildProjectInstructionPlan(repositoryPath);
+// 输入：repositoryPath 仓库根目录、language 指令语言，默认中文；输出：实际写入的文件列表和结果状态。
+async function initializeRepositoryInstructions(repositoryPath, language = 'zh') {
+  const instructionBlock = getProjectInstructionTemplate(language);
+  const plan = await buildProjectInstructionPlan(repositoryPath, language);
   if (plan.files.length === 0) {
     return { ok: true, changed: false, files: [], plan };
   }
@@ -256,7 +310,7 @@ async function initializeRepositoryInstructions(repositoryPath) {
       if (hasAuthorNoteInstruction(existing)) continue;
       await fsPromises.writeFile(
         file.path,
-        appendInstructionContent(existing, AUTHOR_NOTE_BLOCK),
+        appendInstructionContent(existing, instructionBlock),
         'utf8',
       );
     }
@@ -271,6 +325,7 @@ module.exports = {
   MANAGED_BLOCK_START,
   MANAGED_BLOCK_END,
   AUTHOR_NOTE_BLOCK,
+  AUTHOR_NOTE_BLOCK_EN,
   getProjectInstructionTemplate,
   hasAuthorNoteInstruction,
   hasAgentsImport,

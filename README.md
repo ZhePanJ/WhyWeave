@@ -108,7 +108,7 @@ For details and limitations, see [Tree-sitter Code Index Design (Chinese)](docs/
 - Captures three standardized lifecycle events: `SessionStart`, `UserPromptSubmit`, and `Stop`.
 - Captures a Git snapshot of the worktree relative to HEAD when events occur, recording modified files, untracked files, and exclusions.
 - Persists only allowlisted fields—no full transcripts, tool calls, environment variables, or credentials; snapshots exclude `.git`, dependency/build directories, likely secret files, binary files, and large files.
-- Parses `### WhyWeave 作者说明` from the AI's final reply, displaying the author's statement, decisions, and code locations, with developer confirmation support.
+- Parses `### WhyWeave 作者说明` or `### WhyWeave Author Note` from the AI's final reply, displaying the author's statement, decisions, and code locations, with developer confirmation support.
 - In **Settings → Hook Settings**, detects `AGENTS.md` / `CLAUDE.md` in project-space repositories, previews and confirms initialization of missing author-note instruction blocks or `@AGENTS.md` imports, and also supports copying the template manually; basic Hook capture does not depend on this instruction.
 - After configuring an OpenAI-compatible model, two types of verifiable code intent inference can be generated: "Code Intent Inference" in record details is based on captured user input, the final reply, and the change-time snapshot diff (supporting merged related changes); Branch Intent Inference in the "Change Understanding → Inference" tab is based on evidence such as the diff of the current branch against a baseline / merge-base, project materials, and Hook records. Inference and author statements are always labeled with separate sources.
 

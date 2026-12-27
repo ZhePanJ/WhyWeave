@@ -54,4 +54,6 @@ test('translate 优先翻译包含中文参数的精确文案，避免残留中�
   assert.equal(translate('当前系统语言：简体中文', 'en'), 'Current system language: Simplified Chinese');
   assert.equal(translate('打开链接失败：{0}', 'en', ['boom']), 'Failed to open link: boom');
   assert.equal(translate('未完成：{0}', 'en', ['Codex']), 'Incomplete: Codex');
+  assert.equal(translate('版本 {0}', 'en', ['1.0.1']), 'Version 1.0.1');
+  assert.equal(translate('关闭关于窗口', 'en'), 'Close About Window');
 });

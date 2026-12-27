@@ -53,6 +53,22 @@ function ensureBundleName(infoPlist) {
   }
 }
 
+// 将开发包 Info.plist 的版本号同步为根 package.json 的 version，避免系统界面显示 Electron 版本。
+// 输入：Info.plist 路径；输出：无，版本字段缺失时抛出 PlistBuddy 错误。
+function ensureBundleVersion(infoPlist) {
+  const packagePath = path.join(__dirname, '..', 'package.json');
+  const version = JSON.parse(fs.readFileSync(packagePath, 'utf8')).version;
+  if (typeof version !== 'string' || !version.trim()) return;
+  for (const key of ['CFBundleShortVersionString', 'CFBundleVersion']) {
+    const currentVersion = execFileSync(PLIST_BUDDY, ['-c', `Print :${key}`, infoPlist], {
+      encoding: 'utf8',
+    }).trim();
+    if (currentVersion !== version) {
+      execFileSync(PLIST_BUDDY, ['-c', `Set :${key} ${version}`, infoPlist]);
+    }
+  }
+}
+
 // 将 electron/path.txt 指向 WhyWeave.app 内的可执行文件，确保开发启动时 Dock 名称正确。
 function ensureExecutablePath(electronPackage, distDirectory) {
   const namedBundle = path.join(distDirectory, '..', 'whyweave-dev', `${APP_NAME}.app`);
@@ -78,5 +94,6 @@ if (process.platform === 'darwin') {
   const distDirectory = path.join(electronPackage, 'dist');
   const infoPlist = ensureNamedBundle(distDirectory);
   ensureBundleName(infoPlist);
+  ensureBundleVersion(infoPlist);
   ensureExecutablePath(electronPackage, distDirectory);
 }

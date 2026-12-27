@@ -233,6 +233,8 @@
     '关联变更': 'Related Changes',
     '关联变更 · 已合并 {0} 条记录': 'Related changes · merged {0} records',
     '关闭': 'Close',
+    '关闭关于窗口': 'Close About Window',
+    '版本 {0}': 'Version {0}',
     '拷贝文件名': 'Copy File Name',
     '拷贝文件路径': 'Copy File Path',
     '打开文件夹': 'Open Folder',

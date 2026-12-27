@@ -266,7 +266,7 @@ const adapters: Record<Client, ClientAdapter> = {
 - 只有真实负载验证过的字段别名才能加入映射。
 - 保持负载白名单：字段只能在其对应的标准事件中持久化。
 - `workspaceDirectories` 只能来自客户端负载字段或显式会话元数据。例如 Codex 会在已知事件中只读取 `transcript_path` 首行 `session_meta`（上限 1 MiB）获取 `payload.runtime_workspace_roots`，读取失败时回落到 `cwd`；不得读取或持久化完整转录内容。
-- 保留原始 prompt 和回复文本；作者说明由 `capture-reader.js` 解析 `### WhyWeave 作者说明` 块，不要放在适配器里解析。
+- 保留原始 prompt 和回复文本；作者说明由 `capture-reader.js` 解析 `### WhyWeave 作者说明` 与 `### WhyWeave Author Note` 块，不要放在适配器里解析。
 - 如果客户端引入新的标准生命周期事件，需要同步修改 `KnownHookEvent`、`isKnownEvent`、`isSnapshotEvent`、`captureEvent`、`capture-reader.js` 和界面。不要只在事件文件中写入客户端专用事件名。
 
 ### 第 4 步：接入 CLI 协议

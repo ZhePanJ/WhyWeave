@@ -76,6 +76,7 @@ if (process.platform === 'win32') {
 
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const APP_DOCK_ICON_PATH = path.join(__dirname, 'assets', 'icon-mac.png');
+const APP_VERSION = require('./package.json').version;
 
 let currentLanguage = 'en';
 let currentThemePreference = 'system';
@@ -1460,6 +1461,7 @@ ipcMain.handle('app:copy-text', async (_event, text) => {
     return { ok: false, message: `复制失败：${error.message}` };
   }
 });
+ipcMain.handle('app:info', () => ({ version: APP_VERSION }));
 ipcMain.handle('app:read-clipboard-text', async () => {
   try {
     const text = await clipboard.readText();
@@ -1539,6 +1541,10 @@ function installApplicationMenu() {
     const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
     target?.webContents.send('settings:open', {});
   };
+  const openAbout = () => {
+    const target = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    target?.webContents.send('app:open-about', {});
+  };
   const isMac = process.platform === 'darwin';
   const settingsItem = {
     label: mainT('设置…'),
@@ -1585,7 +1591,7 @@ function installApplicationMenu() {
       {
         label: 'WhyWeave',
         submenu: [
-          { role: 'about', label: mainT('关于 WhyWeave') },
+          { label: mainT('关于 WhyWeave'), click: () => openAbout() },
           { type: 'separator' },
           settingsItem,
           { type: 'separator' },
@@ -1927,7 +1933,7 @@ app.whenReady().then(async () => {
   });
   const eventLoopMonitor = startMainEventLoopMonitor({ writeLog: writeTerminalLog });
   app.once('before-quit', () => eventLoopMonitor.stop());
-  registerHookOnboardingIpc();
+  registerHookOnboardingIpc({ getLanguage: () => currentLanguage });
   getIntentRuntime();
   await loadCurrentLanguage();
   await loadCurrentTheme();
