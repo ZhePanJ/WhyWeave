@@ -15,8 +15,15 @@ function resolveWindowsBuildNumber() {
 contextBridge.exposeInMainWorld('whyWeave', {
   platform: process.platform,
   windowsBuildNumber: resolveWindowsBuildNumber(),
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  onOpenAbout: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('app:open-about', listener);
+    return () => ipcRenderer.removeListener('app:open-about', listener);
+  },
   pickRepository: () => ipcRenderer.invoke('spaces:pick-repository'),
   createSpace: (space) => ipcRenderer.invoke('spaces:create', space),
+  updateSpace: (space) => ipcRenderer.invoke('spaces:update', space),
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
   openSpace: (directoryName) => ipcRenderer.invoke('spaces:open', directoryName),
   onOpenSpaceRequest: (callback) => {

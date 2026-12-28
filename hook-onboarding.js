@@ -297,16 +297,16 @@ function normalizeRepositoryPathKey(repositoryPath) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-// 扫描当前用户项目空间中的仓库，返回每个仓库的 AGENTS.md / CLAUDE.md 状态和可复制模板。
-// 输入：无；输出：包含 repositories、template 和错误信息的扫描结果。
-async function scanProjectInstructionRepositories() {
-  const result = await scanProjectInstructions({ spacesDirectory: getSpacesDirectory() });
-  return { ...result, template: getProjectInstructionTemplate() };
+// 扫描当前用户项目空间中的仓库，返回每个仓库的 AGENTS.md / CLAUDE.md 状态和指定语言的可复制模板。
+// 输入：language 指令语言，默认中文；输出：包含 repositories、template 和错误信息的扫描结果。
+async function scanProjectInstructionRepositories(language = 'zh') {
+  const result = await scanProjectInstructions({ spacesDirectory: getSpacesDirectory(), language });
+  return { ...result, template: getProjectInstructionTemplate(language) };
 }
 
 // 校验目标仓库属于已知项目空间后再写入缺失指令，避免渲染进程写入任意路径。
-// 输入：repositoryPath 仓库根目录；输出：写入结果或错误信息。
-async function initializeProjectInstruction(repositoryPath) {
+// 输入：repositoryPath 仓库根目录、language 指令语言，默认中文；输出：写入结果或错误信息。
+async function initializeProjectInstruction(repositoryPath, language = 'zh') {
   if (typeof repositoryPath !== 'string' || !repositoryPath.trim()) {
     return { ok: false, message: '仓库路径无效。', files: [] };
   }
@@ -320,21 +320,29 @@ async function initializeProjectInstruction(repositoryPath) {
     return { ok: false, message: '只能初始化项目空间中的仓库。', files: [] };
   }
   try {
-    return await initializeRepositoryInstructions(target.path);
+    return await initializeRepositoryInstructions(target.path, language);
   } catch (error) {
     return { ok: false, message: error.message || '写入项目指令失败。', files: [] };
   }
 }
 
-function registerHookOnboardingIpc() {
+// 注册 Hook 与项目指令 IPC，并在扫描和写入时读取调用方提供的当前界面语言。
+// 输入：options.getLanguage 返回当前语言标识的可选函数；输出：无。
+function registerHookOnboardingIpc(options = {}) {
+  const getLanguage = typeof options.getLanguage === 'function' ? options.getLanguage : () => 'zh';
+  const resolveInstructionLanguage = () => (getLanguage() === 'en' ? 'en' : 'zh');
   ipcMain.handle('hooks:detect', () => detectHookTools());
   ipcMain.handle('hooks:install', (_event, clientIds) => installHooksForTools(clientIds));
   ipcMain.handle('hooks:reinstall', (_event, clientIds) => installHooksForTools(clientIds));
   ipcMain.handle('hooks:dismiss-onboarding', () => dismissHookOnboarding());
-  ipcMain.handle('hooks:project-instructions:scan', () => scanProjectInstructionRepositories());
+  ipcMain.handle('hooks:project-instructions:scan', () => (
+    scanProjectInstructionRepositories(resolveInstructionLanguage())
+  ));
   ipcMain.handle(
     'hooks:project-instructions:initialize',
-    (_event, repositoryPath) => initializeProjectInstruction(repositoryPath),
+    (_event, repositoryPath) => (
+      initializeProjectInstruction(repositoryPath, resolveInstructionLanguage())
+    ),
   );
 }
 

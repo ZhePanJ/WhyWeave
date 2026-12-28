@@ -266,7 +266,7 @@ Rules:
 - Map alternate field names only when verified in real payloads.
 - Keep payload allowlisting: a field must only be persisted for its canonical event.
 - `workspaceDirectories` may only come from client payload fields or explicit session metadata. For example, Codex reads only the first `session_meta` line (capped at 1 MiB) from `transcript_path` for `payload.runtime_workspace_roots` on known events and falls back to `cwd` on failure; never read or persist the rest of the transcript.
-- Preserve prompt and reply text; do not parse author notes in the adapter. `capture-reader.js` parses the `### WhyWeave 作者说明` block.
+- Preserve prompt and reply text; do not parse author notes in the adapter. `capture-reader.js` parses `### WhyWeave 作者说明` and `### WhyWeave Author Note` blocks.
 - If the client introduces a new canonical lifecycle event, update `KnownHookEvent`, `isKnownEvent`, `isSnapshotEvent`, `captureEvent`, `capture-reader.js`, and the UI together. Do not add a new client-only event name to event files.
 
 ### Step 4: Update the CLI Protocol

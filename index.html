@@ -34,17 +34,17 @@
           <header class="new-space-heading">
             <div class="new-space-kicker">
               <span class="eyebrow-dot" aria-hidden="true"></span>
-              新建项目空间
+              <span id="new-space-kicker-label">新建项目空间</span>
             </div>
             <h1 id="new-space-title">给这个项目空间起个名字</h1>
-            <p>选择同一产品关联的代码仓库。仓库仍保存在原位置。</p>
+            <p id="new-space-subtitle">选择同一产品关联的代码仓库。仓库仍保存在原位置。</p>
           </header>
 
-          <section class="space-form-card" aria-label="新建项目空间">
+          <section class="space-form-card" id="space-form-card" aria-label="新建项目空间">
             <div class="space-name-field">
               <label for="space-name">项目空间名称</label>
               <input id="space-name" type="text" maxlength="120" placeholder="例如：商店平台" />
-              <p class="field-hint">之后可以在空间设置中修改名称。</p>
+              <p class="field-hint" id="space-name-hint">创建后可在启动页点击“编辑”修改名称、仓库与项目说明。</p>
             </div>
 
             <section class="repositories" aria-labelledby="repositories-title">
@@ -69,6 +69,9 @@
             </p>
 
             <div class="form-actions">
+              <button class="delete-space-button" id="edit-space-delete" type="button" hidden>
+                移除项目空间
+              </button>
               <a class="cancel-button" id="cancel-create-space" href="#">取消</a>
               <button class="create-button" id="create-space-button" type="button" disabled>创建并打开</button>
             </div>
@@ -87,7 +90,7 @@
           <header class="all-spaces-heading">
             <div>
               <h1 id="all-spaces-title">全部项目空间</h1>
-              <p>搜索空间名称或仓库，选择后在当前窗口中打开，或移除不再需要的空间。</p>
+              <p>搜索空间名称或仓库，选择后在当前窗口中打开，或编辑、移除不再需要的空间。</p>
             </div>
             <button
               class="modal-close"
@@ -593,6 +596,29 @@
       </section>
 
       <section
+        class="about-modal"
+        id="about-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="about-modal-title"
+        hidden
+      >
+        <div class="about-dialog">
+          <button
+            class="modal-close about-dialog-close"
+            id="about-modal-close"
+            type="button"
+            aria-label="关闭关于窗口"
+          >
+            ×
+          </button>
+          <img class="about-icon" src="assets/icon.png" alt="" aria-hidden="true" />
+          <h1 id="about-modal-title">WhyWeave</h1>
+          <p class="about-version" id="about-version"></p>
+        </div>
+      </section>
+
+      <section
         class="project-instruction-modal"
         id="project-instruction-modal"
         role="dialog"
@@ -844,6 +870,20 @@
         <section class="workspace-view" id="space-view" aria-label="项目空间工作台" hidden>
           <aside class="workspace-rail" aria-label="工作区导航">
             <nav class="workspace-rail-nav" aria-label="主导航">
+              <button
+                class="workspace-rail-button"
+                id="manage-spaces"
+                type="button"
+                data-tooltip="管理项目空间"
+                aria-label="管理项目空间"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+                  <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+                  <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+                  <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+                </svg>
+              </button>
               <button
                 class="workspace-rail-button active"
                 type="button"

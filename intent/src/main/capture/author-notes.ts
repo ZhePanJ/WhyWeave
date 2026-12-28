@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { AssociatedEvent } from './association';
 
-const AUTHOR_NOTE_HEADING = 'WhyWeave 作者说明';
+const AUTHOR_NOTE_HEADINGS = ['WhyWeave 作者说明', 'WhyWeave Author Note'];
 const JSON_FENCE_PATTERN = /```json\s*\r?\n?([\s\S]*?)```/gi;
 
 export interface ParsedAuthorNote {
@@ -36,9 +36,18 @@ export function parseAuthorNote(message: string | null): ParsedAuthorNote | null
   return { goal, implementationSummary: summary, decisions, raw: note };
 }
 
+// 查找最后一个中英文作者说明标题的位置，没有标题时返回 -1。
+function findLastAuthorNoteHeadingIndex(message: string): number {
+  let latest = -1;
+  for (const heading of AUTHOR_NOTE_HEADINGS) {
+    latest = Math.max(latest, message.lastIndexOf(heading));
+  }
+  return latest;
+}
+
 // 输入消息文本，优先解析标题后的 JSON 代码块，否则接受带 whyweave_author_note 标记的代码块。
 function findAuthorNoteObject(message: string): Record<string, unknown> | null {
-  const headingIndex = message.lastIndexOf(AUTHOR_NOTE_HEADING);
+  const headingIndex = findLastAuthorNoteHeadingIndex(message);
   const hasHeading = headingIndex >= 0;
   const scope = hasHeading ? message.slice(headingIndex) : message;
   let fallback: Record<string, unknown> | null = null;

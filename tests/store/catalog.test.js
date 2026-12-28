@@ -20,16 +20,23 @@ const {
 } = require('../../code-index/store/catalog');
 const { closeDatabase } = require('../../code-index/store/repository');
 
+// 创建目录库测试工作区，并在测试结束时先关闭数据库再删除临时目录。
+// 输入：测试上下文；输出：临时目录、索引根目录、仓库路径与目录库连接。
 function createWorkspace(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whyweave-catalog-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const baseDir = path.join(dir, 'index-root');
   const repoA = path.join(dir, 'space-a', 'repo');
   const repoB = path.join(dir, 'space-b', 'repo');
   fs.mkdirSync(repoA, { recursive: true });
   fs.mkdirSync(repoB, { recursive: true });
   const db = openCatalog(baseDir);
-  t.after(() => closeDatabase(db));
+  t.after(() => {
+    try {
+      closeDatabase(db);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
   return { dir, baseDir, repoA, repoB, db };
 }
 
