@@ -267,6 +267,8 @@ async function installHooksForTools(clientIds) {
         captureDirectory,
         '--config-path',
         tool.configPath(getHomeDirectory()),
+        '--hook-path',
+        executablePath,
       ], {
         encoding: 'utf8',
         timeout: INSTALL_TIMEOUT_MS,
